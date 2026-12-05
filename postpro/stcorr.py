@@ -147,7 +147,9 @@ def peak_velocity(sc: StCorr, plane: int, comp: int, lags=None, c_guess: float |
     """
     kx = sc.kx
     S = sc.S[plane, comp]
-    lags = np.arange(1, S.shape[0]) if lags is None else np.asarray(lags)
+    if lags is None:   # every lag that has pairs (a short run fills only the first ones)
+        lags = np.arange(1, S.shape[0])[sc.n_pairs[1:] > 0]
+    lags = np.asarray(lags)
     r00 = correlation(S[0], kx, np.array([0.0]))[0]
     tau = sc.lag[lags]
     # The slope at the smallest lag seeds the guess for the others.
