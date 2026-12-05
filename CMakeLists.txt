@@ -185,6 +185,7 @@ add_library(ff_channel
     ${FF_SOURCE_DIR}/channel/io/config.f90
     ${FF_SOURCE_DIR}/channel/io/restart_io.f90
     ${FF_SOURCE_DIR}/channel/io/convvelo_io.f90
+    ${FF_SOURCE_DIR}/channel/io/convvelo_stcorr.f90
     # everything else expanded from .fypp
     ${CHANNEL_GENERATED_SOURCES}
     # channel/run/
@@ -353,6 +354,8 @@ target_link_libraries(test_convvelo_stats PRIVATE test_convvelo_utils)
 
 add_executable(test_convvelo_direct ${FF_SOURCE_DIR}/channel/test/test_convvelo_direct.f90)
 target_link_libraries(test_convvelo_direct PRIVATE ff_channel)
+add_executable(test_convvelo_stcorr ${FF_SOURCE_DIR}/channel/test/test_convvelo_stcorr.f90)
+target_link_libraries(test_convvelo_stcorr PRIVATE ff_channel)
 
 add_executable(test_convvelo_runtime ${FF_SOURCE_DIR}/channel/test/test_convvelo_runtime.f90)
 target_link_libraries(test_convvelo_runtime PRIVATE test_convvelo_utils)
