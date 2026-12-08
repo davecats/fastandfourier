@@ -433,10 +433,12 @@ contains
       allocate (cflpart(4, nzB, lo:hi))
       !$omp target enter data map(alloc: cflpart)
     end if
-    ! the maxima per radius and z point, then per radius over z
-    !$omp target teams distribute parallel do collapse(2) default(none) &
+    ! the maxima per radius and z point, then per radius over z: one team per
+    ! (radius, z point), its threads along x, so that neighbouring lanes read
+    ! neighbouring words of rVVdx
+    !$omp target teams distribute collapse(2) default(none) &
     !$omp shared(rVVdx, nzdy, y, dx, cflpart, l_nz0, l_nzB, l_nxd, lo, hi) &
-    !$omp private(i, j, k, mu, mv, mw, mp, au, av, aw, dyl, dzl, rad)
+    !$omp private(i, j, mu, mv, mw, mp, dyl, dzl, rad)
     do i = lo, hi
       do j = 1, l_nzB
         dyl = y(i + 1) - y(i)
@@ -444,6 +446,8 @@ contains
         rad = 0.5d0*(y(i + 1) + y(i))
         mu = 0.0d0; mv = 0.0d0; mw = 0.0d0; mp = 0.0d0
         if (l_nz0 + j - 1 < nzdy(i)) then
+          !$omp parallel do default(none) shared(rVVdx, i, j, l_nxd, dx, dyl, dzl, rad) private(k, au, av, aw) &
+          !$omp reduction(max:mu, mv, mw, mp)
           do k = 2, 2*l_nxd, 2
             au = abs(real(rVVdx(k, j, i, 1), C_DOUBLE))
             av = abs(real(rVVdx(k, j, i, 2), C_DOUBLE))

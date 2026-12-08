@@ -817,31 +817,42 @@ contains
   end subroutine pack_down
 
   ! LeftLUDivStep2 per line, from the last node of the rank below (when the
-  ! line reaches it) up to the top node.
+  ! line reaches it) up to the top node.  The BW unknowns below the current
+  ! row stay in registers (xw(d) = x(i - d)), so that each row reads its
+  ! lower half and its own unknown once; rows below the line's first known
+  ! row are zero in the window, which adds only exact zeros to the sums
+  ! (same order of operations as ldiv_step2).
   subroutine backsubstitute_lines(lfirst, llast)
     integer(C_INT), intent(in) :: lfirst, llast
-    integer(C_INT) :: l, q, ib, k, j, i, o, rlo, xlo, l_a, l_b, l_rhi
-    complex(C_DOUBLE_COMPLEX) :: sc
+    integer(C_INT) :: l, q, ib, i, o, rlo, l_a, l_b, l_rhi
+    complex(C_DOUBLE_COMPLEX) :: sc, xw(BW)
     l_a = lfirst; l_b = llast; l_rhi = NV*(py_hi + 1) + NV - 1
     !$omp target teams distribute parallel do default(none) &
-    !$omp shared(LA, LX, ln0, off_ur, b_ur, l_a, l_b, l_rhi) private(l, q, ib, k, j, i, o, rlo, xlo, sc)
+    !$omp shared(LA, LX, ln0, off_ur, b_ur, l_a, l_b, l_rhi) private(l, q, ib, i, o, rlo, sc, xw)
     do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       rlo = NV*ln0(l)
-      xlo = rlo
       o = off_ur(l)
+#:for d in range(1, BW + 1)
+      xw(${d}$) = 0.0d0
+#:endfor
       if (o >= 0) then
-        do k = 0, NV - 1
-          LX(q, rlo - NV + k, ib) = dcmplx(b_ur(o + 2*k + 1), b_ur(o + 2*k + 2))
-        end do
-        xlo = rlo - NV
+#:for k in range(NV)
+        xw(${NV - k}$) = dcmplx(b_ur(o + ${2*k + 1}$), b_ur(o + ${2*k + 2}$))
+        LX(q, rlo - ${NV - k}$, ib) = xw(${NV - k}$)
+#:endfor
       end if
       do i = rlo, l_rhi
         sc = 0.0d0
-        do j = max(-BW, xlo - i), -1
-          sc = sc + LA(q, j, i, ib)*LX(q, i + j, ib)
-        end do
-        LX(q, i, ib) = LX(q, i, ib) - sc
+#:for j in range(-BW, 0)
+        sc = sc + LA(q, ${j}$, i, ib)*xw(${-j}$)
+#:endfor
+        sc = LX(q, i, ib) - sc
+        LX(q, i, ib) = sc
+#:for d in range(BW, 1, -1)
+        xw(${d}$) = xw(${d - 1}$)
+#:endfor
+        xw(1) = sc
       end do
     end do
   end subroutine backsubstitute_lines
