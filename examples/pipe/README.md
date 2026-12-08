@@ -37,6 +37,33 @@ Re_tau 180 (`retau180.in`, averaged over t = 800..1800 = 34 R/u_tau): Re_tau 180
 181.1), U_c/U_b 1.309 (1.307), peak rms+ axial 2.668 (2.671), radial 0.863 (0.862), azimuthal
 1.065 (1.064), uv+ 0.716 (0.716).
 
+## Active scalar (heated pipe, buoyancy along the axis)
+
+Optional deck keys (a deck without `Pr` runs as before, and dns-pipe ignores them):
+
+| key | meaning |
+|---|---|
+| `Pr` | switches the scalar theta on; kappa = 1/(Re Pr) |
+| `ri` | Boussinesq force `ri*theta` along +x (the flow direction): gravity along -x, `ri = Gr/Re^2`; negative for opposed flow (default 0: passive) |
+| `tbc` | `flux` (default) or `temperature` |
+| `qw` | `tbc=flux`: d theta/dr at the wall (mean mode; the fluctuations have zero wall gradient), with the sink `-gamma u`, `gamma = kappa qw/meanflowx`, which balances the wall flux (T = theta + gamma x, a pipe heated along x; needs `meanflowx`) |
+| `tw`, `tb` | `tbc=temperature`: theta at the wall (mean mode; fluctuations 0) and the volume mean `2 int(theta r dr)`, held by a uniform source set after each solve |
+| `scalar_restart_file` | theta's start field; default the restart file's name with `vfield` -> `sfield` if it exists, else the laminar profile (flux) or `tb` inside and `tw` at the wall |
+
+Units as the velocity's: R = 1, `Re` = 1/ni.  `u_conv` must be 0.  Output: `sfield<n>.dat` next to
+`vfield<n>.dat` (same header, y and iy0, then theta of rows 0..ny), and three more columns in
+`Runtime.dat`: the mean wall value theta_w, the mixing-cup value theta_b = int(<u theta> r dr)/int(<u> r
+dr) and Nu = 2 R q_w/(theta_w - theta_b) (q_w the mean wall gradient).
+
+Checks: laminar fully developed states against a 1-D solve (`tools/pipe/check_scalar_laminar.py`:
+Nu 48/11 for `tbc=flux` without buoyancy, 6 for `tbc=temperature` with the uniform source; with
+`ri=0.1` the coupled profiles to 1.4e-4 at ny = 40, 3.3e-5 at ny = 80, second order from the one-sided
+wall derivative of the flux condition), the y splits against one rank to round-off
+(`test_pipe_scalar_*`), and `ri=0` leaves the velocity bit-identical (with deterministic FFT plans).
+With `tbc=flux` the discrete wall flux and sink differ by O(dr^2), so theta drifts uniformly and
+slowly (2e-5 per R/U_b at ny = 40, Re 100); the drift drops out of the buoyancy at a fixed flow rate
+and out of Nu.
+
 ## Environment
 
 | variable | meaning |
@@ -60,6 +87,8 @@ one node (3.3x).
 | `interpfield.py src.dat deck out.dat` | a field onto another grid (modes copied, linear in r), noise in the new modes |
 | `pipestats.py out.txt vfield*.dat --tmin T --runtime Runtime.dat` | mean and rms profiles in wall units |
 | `compare_elkhoury.py stats.txt 180_Re_1.dat [plot.png]` | against El Khoury et al. (2013) data |
+| `check_scalar_laminar.py run_dir` | the mean U, theta of a laminar steady run against the 1-D solve |
+| `compare_fieldfiles.py a.dat b.dat [tol]` | largest relative difference of two field files |
 | `pipecheck.py diff\|energy\|bessel\|besselcheck` | field differences, energy, exact Bessel-profile decay test |
 | `fieldspec.py`, `fieldgrowth.py` | energy per (radius, ix, \|m\|); growing modes between fields |
 | `lineeig.py nx ny nz alpha0 htcoef Re [--scan]` | eigenvalues of one line's linear operator (spurious growing modes) |
