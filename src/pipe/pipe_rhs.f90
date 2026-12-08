@@ -537,23 +537,49 @@ contains
   ! then to physical space in z.
   subroutine pipe_assemble(m, to)
     integer(C_INT), intent(in) :: m, to
-    integer(C_INT) :: i, j, k, n, mm, iz, y_first, y_last, l_nxB, l_nzd, l_nx0, l_m, l_to
+    integer(C_INT) :: i, j, k, n, mm, iz, y_first, y_last, l_nxB, l_nzd, l_nx0, l_nxN, l_nz, l_m, l_to
+    integer(C_INT) :: ib, kb, ii, ki, sy
+    integer(C_INTPTR_T) :: addr
     ! module scalars (and the arguments) as locals in the clauses, as channel's kernels do
-    y_first = fft_y0; y_last = fft_yN; l_nxB = nxB; l_nzd = nzd; l_nx0 = nx0; l_m = m; l_to = to
+    y_first = fft_y0; y_last = fft_yN; l_nxB = nxB; l_nzd = nzd; l_nx0 = nx0; l_nxN = nxN; l_nz = nz
+    l_m = m; l_to = to
+    ! As channel's assemble_vvdz: the retained modes |iz| <= mmaxy(i) are a
+    ! transpose (VVdz z-fastest, V y-fastest), done in 8 x 8 (iz, i) tiles, the
+    ! y tiles on 128-byte lines of V (offset sy); then the rest of every z line
+    ! zero, z-innermost.  Where the two halves of a short line would meet, the
+    ! positive mode wins, as before.
+    addr = transfer(c_loc(V(y_first, -nz, nx0, m)), addr)
+    sy = int(modulo(addr/(storage_size(V)/8), 8_C_INTPTR_T), C_INT)
+    !$omp target teams distribute parallel do collapse(5) default(none) &
+    !$omp shared(VVdz, V, nzdy, mmaxy, y_first, y_last, l_nx0, l_nxN, l_nz, l_m, l_to, sy) &
+    !$omp private(i, j, k, n, mm, iz, ib, kb, ii, ki)
+    do j = l_nx0, l_nxN
+      do ib = 0, (y_last - y_first + sy)/8
+        do kb = 0, (2*l_nz)/8
+          do ii = 0, 7
+            do ki = 0, 7
+              iz = -l_nz + kb*8 + ki
+              i = y_first - sy + ib*8 + ii
+              if (iz > l_nz .or. i < y_first .or. i > y_last) cycle
+              n = nzdy(i); mm = mmaxy(i)
+              if (abs(iz) > mm) cycle
+              if (iz < 0 .and. n + iz <= mm) cycle
+              k = merge(iz + 1, n + iz + 1, iz >= 0)
+              VVdz(k, j - l_nx0 + 1, i, l_to) = V(i, iz, j, l_m)
+            end do
+          end do
+        end do
+      end do
+    end do
     !$omp target teams distribute parallel do collapse(3) default(none) &
-    !$omp shared(VVdz, V, nzdy, mmaxy, y_first, y_last, l_nxB, l_nzd, l_nx0, l_m, l_to) private(i, j, k, n, mm, iz)
+    !$omp shared(VVdz, nzdy, mmaxy, y_first, y_last, l_nxB, l_nzd, l_to) private(i, j, k, n, mm)
     do i = y_first, y_last
       do j = 1, l_nxB
         do k = 1, l_nzd
           n = nzdy(i); mm = mmaxy(i)
-          if (k - 1 <= mm) then
-            VVdz(k, j, i, l_to) = V(i, k - 1, l_nx0 + j - 1, l_m)
-          else if (k <= n .and. k - 1 - n >= -mm) then
-            iz = k - 1 - n
-            VVdz(k, j, i, l_to) = V(i, iz, l_nx0 + j - 1, l_m)
-          else
-            VVdz(k, j, i, l_to) = 0
-          end if
+          if (k - 1 <= mm) cycle
+          if (k <= n .and. k - 1 - n >= -mm) cycle
+          VVdz(k, j, i, l_to) = 0
         end do
       end do
     end do
@@ -575,24 +601,38 @@ contains
     real(C_DOUBLE), intent(in) :: ODE(1:3)
     integer(C_INT), intent(in) :: component, from
     integer(C_INT) :: i, ix, iz, k, y_first, y_last, l_nx0, l_nxN, l_nz, l_nzd, l_c, l_from
+    integer(C_INT) :: izb, iyb, izi, iyi, sy
+    integer(C_INT), parameter :: TILE = 8
+    integer(C_INTPTR_T) :: addr
     real(C_DOUBLE) :: scale
     ! module scalars (and the arguments) as locals in the clauses, as channel's kernels do
     y_first = fft_y0; y_last = fft_yN; l_nx0 = nx0; l_nxN = nxN; l_nz = nz; l_nzd = nzd
     l_c = merge(component, component - 6, component <= 6); l_from = from
-    !$omp target teams distribute parallel do collapse(3) default(none) &
-    !$omp shared(rhs_stash, VVdz, nzdy, mmaxy, l_nx0, l_nxN, l_nz, l_nzd, y_first, y_last, l_c, l_from) &
-    !$omp private(i, ix, iz, k, scale)
-    ! iz fastest: VVdz is read along z (a stride of nzd nxB over i would be MBs)
-    do i = y_first, y_last
-      do ix = l_nx0, l_nxN
-        do iz = -l_nz, l_nz
-          if (abs(iz) > mmaxy(i)) then
-            rhs_stash(i, iz, ix, l_c) = 0
-          else
-            scale = real(l_nzd, C_DOUBLE)/real(nzdy(i), C_DOUBLE)
-            k = merge(iz + 1, nzdy(i) + iz + 1, iz >= 0)
-            rhs_stash(i, iz, ix, l_c) = VVdz(k, ix - l_nx0 + 1, i, l_from)*scale
-          end if
+    ! 8 x 8 tiles in (y, z) as channel's buildrhs_stash: a wavefront reads 8 runs
+    ! of 8 z of VVdz and writes 8 runs of 8 y of rhs_stash (y-fastest); the y
+    ! tiles start on 128-byte lines of rhs_stash (offset sy)
+    addr = transfer(c_loc(rhs_stash(y_first, -nz, nx0, l_c)), addr)
+    sy = int(modulo(addr/(storage_size(rhs_stash)/8), int(TILE, C_INTPTR_T)), C_INT)
+    !$omp target teams distribute parallel do collapse(5) default(none) &
+    !$omp shared(rhs_stash, VVdz, nzdy, mmaxy, l_nx0, l_nxN, l_nz, l_nzd, y_first, y_last, l_c, l_from, sy) &
+    !$omp private(i, ix, iz, k, scale, izb, iyb, izi, iyi)
+    do ix = l_nx0, l_nxN
+      do izb = 0, (2*l_nz)/TILE
+        do iyb = 0, (y_last - y_first + sy)/TILE
+          do iyi = 0, TILE - 1
+            do izi = 0, TILE - 1
+              iz = -l_nz + izb*TILE + izi
+              i = y_first - sy + iyb*TILE + iyi
+              if (iz > l_nz .or. i < y_first .or. i > y_last) cycle
+              if (abs(iz) > mmaxy(i)) then
+                rhs_stash(i, iz, ix, l_c) = 0
+              else
+                scale = real(l_nzd, C_DOUBLE)/real(nzdy(i), C_DOUBLE)
+                k = merge(iz + 1, nzdy(i) + iz + 1, iz >= 0)
+                rhs_stash(i, iz, ix, l_c) = VVdz(k, ix - l_nx0 + 1, i, l_from)*scale
+              end if
+            end do
+          end do
         end do
       end do
     end do

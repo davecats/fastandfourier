@@ -904,22 +904,34 @@ contains
   end subroutine unpack_ghost
 
   ! V on py_lo-1 (where the line reaches below)..top.
+  ! The solution into V, in 8 x 8 (line, row) tiles: a wavefront reads 8 runs
+  ! of 8 consecutive lines of LX (q-fastest; CB is a multiple of 8, so a run
+  ! stays in one block) and writes 8 runs of 8 rows of V (y-fastest).
   subroutine store_lines()
-    integer(C_INT) :: l, q, ib, ix, m, n0, iy, l_nl, l_lo, l_top
+    integer(C_INT) :: l, q, ib, ix, m, n0, iy, l_nl, l_lo, l_top, lb, yb, li, yi
     complex(C_DOUBLE_COMPLEX) :: c
     l_nl = nl; l_lo = py_lo; l_top = py_hi + 1
-    !$omp target teams distribute parallel do default(none) shared(V, LX, lix, lm, ln0, iy0, l_nl, l_lo, l_top) &
-    !$omp private(l, q, ib, ix, m, n0, iy, c)
-    do l = 1, l_nl
-      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
-      ix = lix(l); m = lm(l)
-      n0 = ln0(l)
-      if (iy0(m) <= l_lo - 1) n0 = l_lo - 1
-      do iy = n0, l_top
-        V(iy, m, ix, 1) = LX(q, NV*iy + PU, ib)
-        c = LX(q, NV*iy + PV, ib)
-        V(iy, m, ix, 2) = dcmplx(dimag(c), -dreal(c))       ! -i*c
-        V(iy, m, ix, 3) = LX(q, NV*iy + PW, ib)
+    !$omp target teams distribute parallel do collapse(4) default(none) &
+    !$omp shared(V, LX, lix, lm, ln0, iy0, l_nl, l_lo, l_top) &
+    !$omp private(l, q, ib, ix, m, n0, iy, c, lb, yb, li, yi)
+    do lb = 0, (l_nl - 1)/8
+      do yb = 0, (l_top - l_lo + 1)/8
+        do yi = 0, 7
+          do li = 0, 7
+            l = lb*8 + li + 1
+            iy = l_lo - 1 + yb*8 + yi
+            if (l > l_nl .or. iy > l_top) cycle
+            q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+            ix = lix(l); m = lm(l)
+            n0 = ln0(l)
+            if (iy0(m) <= l_lo - 1) n0 = l_lo - 1
+            if (iy < n0) cycle
+            V(iy, m, ix, 1) = LX(q, NV*iy + PU, ib)
+            c = LX(q, NV*iy + PV, ib)
+            V(iy, m, ix, 2) = dcmplx(dimag(c), -dreal(c))       ! -i*c
+            V(iy, m, ix, 3) = LX(q, NV*iy + PW, ib)
+          end do
+        end do
       end do
     end do
   end subroutine store_lines
