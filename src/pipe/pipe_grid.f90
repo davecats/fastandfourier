@@ -60,4 +60,17 @@ module pipe_grid
   ! Physical parameters of the deck that the channel modules have no name for.
   real(C_DOUBLE), save :: u_conv = 0.0d0
 
+  ! The active scalar theta (V(:, :, :, 4), nPhi = 1), when the deck sets Pr:
+  !   d theta/dt + div(u theta) = kappa lapl theta + source,  kappa = ni/Pr,
+  ! and the Boussinesq force th_ri*theta along +x in the axial momentum
+  ! (gravity along -x; th_ri = Gr/Re^2, negative for opposed flow).
+  !   th_flux (tbc=flux):  d theta/dr = th_qw at the wall (mean mode; 0 for the
+  !     others) and the sink -th_gamma*u, th_gamma = kappa th_qw/meanflowx, which
+  !     the wall flux balances (T = theta + th_gamma x, a pipe heated along x);
+  !   tbc=temperature:     theta = th_tw at the wall (mean mode) and a uniform
+  !     source, set after each solve so that the volume mean of theta stays th_tb.
+  logical, save :: pipe_scalar = .false., th_flux = .true.
+  real(C_DOUBLE), save :: th_kappa = 0.0d0, th_ri = 0.0d0, th_gamma = 0.0d0
+  real(C_DOUBLE), save :: th_qw = 0.0d0, th_tw = 0.0d0, th_tb = 0.0d0
+
 end module pipe_grid

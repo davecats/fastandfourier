@@ -28,6 +28,8 @@ module pipe_setup
   ! (ni, meanpx, meanflowx, deltat, cflmax, t_max, dt_field, time_from_restart).
   type :: pipe_deck
     character(len=:), allocatable :: restart_file
+    ! theta's start field (sfield*.dat); default: restart_file with vfield -> sfield
+    character(len=:), allocatable :: scalar_restart_file
     logical :: flow_given = .false.    ! meanflowx rather than meanpx
   end type pipe_deck
 
@@ -139,7 +141,44 @@ contains
       time_from_restart = f .and. (s == 'yes' .or. s == 'YES' .or. s == 'true' .or. s == 'TRUE' .or. s == 'T')
     end block v_tfr
     deck%restart_file = deck_value(text, 'restart_file', f)
-    nPhi = 0
+    deck%scalar_restart_file = deck_value(text, 'scalar_restart_file', f)
+    ! the active scalar: Pr switches it on, the rest is optional
+    nPhi = 0; pipe_scalar = .false.
+    v_scalar: block
+      character(len=:), allocatable :: s
+      real(C_DOUBLE) :: pr
+      s = deck_value(text, 'Pr', f)
+      if (.not. f) exit v_scalar
+      read (s, *) pr
+      nPhi = 1; pipe_scalar = .true.
+      th_kappa = ni/pr
+      th_ri = 0.0d0; th_qw = 0.0d0; th_tw = 0.0d0; th_tb = 0.0d0; th_gamma = 0.0d0
+      s = deck_value(text, 'ri', f); if (f) read (s, *) th_ri
+      s = deck_value(text, 'tbc', f)
+      if (.not. f) s = 'flux'
+      select case (s)
+      case ('flux'); th_flux = .true.
+      case ('temperature'); th_flux = .false.
+      case default
+        print *, 'ERROR: '//trim(filename)//': tbc='//s//' (flux or temperature)'
+        error stop 1
+      end select
+      if (th_flux) then
+        th_qw = rval('qw')
+        if (.not. deck%flow_given .or. abs(meanflowx) < 1.0d-10) then
+          print *, 'ERROR: '//trim(filename)//': tbc=flux needs meanflowx (the sink balances the wall flux)'
+          error stop 1
+        end if
+        th_gamma = th_kappa*th_qw/meanflowx
+      else
+        th_tw = rval('tw')
+        s = deck_value(text, 'tb', f); if (f) read (s, *) th_tb
+      end if
+      if (abs(u_conv) > 0.0d0) then
+        print *, 'ERROR: '//trim(filename)//': the scalar needs u_conv=0'
+        error stop 1
+      end if
+    end block v_scalar
 
   contains
 

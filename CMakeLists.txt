@@ -215,6 +215,7 @@ if(CHANNEL_BUILD_PIPE)
         ${FF_SOURCE_DIR}/pipe/pipe_io.f90
         ${PIPE_GENERATED_SOURCES}
         ${FF_SOURCE_DIR}/pipe/pipe_flowrate.f90
+        ${FF_SOURCE_DIR}/pipe/pipe_tsolve.f90
         ${FF_SOURCE_DIR}/pipe/pipe_rhs.f90
         ${FF_SOURCE_DIR}/pipe/pipe_driver.f90
     )

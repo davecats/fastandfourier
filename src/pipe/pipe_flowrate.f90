@@ -22,7 +22,7 @@ module pipe_flowrate
   implicit none
   private
 
-  public :: pipe_correct_flowrate, pipe_yz_integr, flowx
+  public :: pipe_correct_flowrate, pipe_yz_integr, pipe_yz_all, flowx
 
   real(C_DOUBLE), save :: flowx = 0.0d0
   integer, parameter :: TAG_FR_DOWN = 721, TAG_FR_UP = 722
@@ -53,13 +53,13 @@ contains
   end function yz_partial
 
   ! The integral over all y ranks of the column (each sums its own odd rows).
-  real(C_DOUBLE) function yz_all(f, flo) result(s)
+  real(C_DOUBLE) function pipe_yz_all(f, flo) result(s)
     integer(C_INT), intent(in) :: flo
     real(C_DOUBLE), intent(in) :: f(flo:)
     integer :: ierr
     s = yz_partial(f, flo, max(1, py_lo), min(ny - 1, py_hi))
     if (npy_grid > 1) call MPI_Allreduce(MPI_IN_PLACE, s, 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_Y, ierr)
-  end function yz_all
+  end function pipe_yz_all
 
   subroutine pipe_correct_flowrate()
     real(C_DOUBLE), allocatable :: x(:), u(:), uc(:)
@@ -121,8 +121,8 @@ contains
     ! the mean mode's u from the device (where the solve left V), and back below
     !$omp target update from(V(flo:top, 0, 0, 1))
     u = dreal(V(flo:top, 0, 0, 1))
-    fr_u = yz_all(u, flo) + 0.5d0*(ymax**2 - ymin**2)*u_conv
-    fr_uc = yz_all(uc, flo)
+    fr_u = pipe_yz_all(u, flo) + 0.5d0*(ymax**2 - ymin**2)*u_conv
+    fr_uc = pipe_yz_all(uc, flo)
     if (abs(meanflowx) > 1.0d-10) then
       coeff = (meanflowx - fr_u)/fr_uc
       do iy = flo, top
@@ -131,7 +131,7 @@ contains
     end if
     !$omp target update to(V(flo:top, 0, 0, 1))
     u = dreal(V(flo:top, 0, 0, 1))
-    flowx = yz_all(u, flo) + 0.5d0*(ymax**2 - ymin**2)*u_conv
+    flowx = pipe_yz_all(u, flo) + 0.5d0*(ymax**2 - ymin**2)*u_conv
   end subroutine pipe_correct_flowrate
 
 end module pipe_flowrate
