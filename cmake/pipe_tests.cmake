@@ -60,3 +60,39 @@ add_pipe_test(test_pipe_setup)
 add_pipe_test(test_pipe_linsolve)
 add_pipe_test(test_pipe_flowrate)
 add_pipe_test(test_pipe_buildrhs)
+
+# The active scalar (tests/pipe/scalar: the case above with Pr, ri and tbc
+# added): one rank writes the reference, the y splits of test_pipe_steps must
+# give its fields to round-off (vfield10 and sfield10, after 10 steps).  The
+# laminar checks against a 1-D solve are tools/pipe/check_scalar_laminar.py.
+add_executable(test_pipe_scalar ${FF_SOURCE_DIR}/pipe/test/test_pipe_scalar.f90)
+target_link_libraries(test_pipe_scalar PRIVATE ff_pipe)
+find_package(Python3 COMPONENTS Interpreter)
+
+function(add_pipe_scalar_test name tbc nprocs)
+    set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name}.run)
+    set(ref ${CMAKE_CURRENT_BINARY_DIR}/test_pipe_scalar_${tbc}.run)
+    file(MAKE_DIRECTORY ${dir})
+    set(run ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${nprocs} ${MPIEXEC_PREFLAGS}
+            $<TARGET_FILE:test_pipe_scalar> ${CMAKE_SOURCE_DIR}/tests/pipe/scalar/${tbc}.in ${PIPE_TEST_DATA}
+            ${MPIEXEC_POSTFLAGS})
+    if(name STREQUAL "test_pipe_scalar_${tbc}")
+        add_test(NAME ${name} COMMAND ${run} WORKING_DIRECTORY ${dir})
+        set_tests_properties(${name} PROPERTIES FIXTURES_SETUP pipe_scalar_${tbc})
+    else()
+        set(cmp ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/compare_fieldfiles.py)
+        list(JOIN run " " run_s)
+        add_test(NAME ${name} WORKING_DIRECTORY ${dir}
+                 COMMAND sh -c "${run_s} && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/compare_fieldfiles.py ${ref}/vfield10.dat vfield10.dat 1e-12 && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/compare_fieldfiles.py ${ref}/sfield10.dat sfield10.dat 1e-12")
+        set_tests_properties(${name} PROPERTIES FIXTURES_REQUIRED pipe_scalar_${tbc})
+    endif()
+    set_tests_properties(${name} PROPERTIES PROCESSORS ${nprocs} ENVIRONMENT "${ARGN}")
+endfunction()
+
+foreach(tbc flux temperature)
+    add_pipe_scalar_test(test_pipe_scalar_${tbc} ${tbc} 1)
+    add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy2 ${tbc} 2 CHANNEL_NPY=2)
+    add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3 ${tbc} 3 CHANNEL_NPY=3)
+    add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy4 ${tbc} 4 CHANNEL_NPY=4)
+    add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3_list ${tbc} 3 CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12)
+endforeach()
