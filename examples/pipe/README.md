@@ -11,6 +11,11 @@ truncated near the axis by iy0(m)), with F&F's transposes, FFTs and GPU kernels.
     cmake -B build -DCHANNEL_BUILD_PIPE=ON ...     # default ON with GNU Fortran (CPU) and nvfortran (NVIDIA)
     cmake --build build              # ff, and the links channel and pipe to it
 
+`-DCHANNEL_SINGLE=ON` (GPU builds) runs the xz transforms, the products in physical space, the
+transposes and the stored explicit terms in single precision, as for channel; the state, the
+right-hand side and the r solve stay double (Re_tau 550, 1 MI300A: 475 -> 382 ms/step; after 13
+steps from the same field the wall shear and energy differ from double by ~1e-10).
+
 The run directory needs `cyl.in` (one of the decks here, renamed) and the start field named by
 `restart_file`. Output: `Runtime.dat` (one line per step: time, wall shear -dU/dr, centreline
 velocity, flow rate, fluctuation energy, CFL*deltat, deltat) and `vfield<n>.dat` every
@@ -75,6 +80,9 @@ and out of Nu.
 | `CHANNEL_PIPE_CFL_DIAG=1` | print the CFL terms of the limiting rows (every 200 steps) |
 | `CHANNEL_PIPE_TIMING=1` | mean wall time per step of each stage at the end |
 | `CHANNEL_PIPE_SOLVE_BATCHES`, `CHANNEL_PIPE_SOLVE_TIMING=1` | batches of the pipelined r solve; its timing |
+| `CHANNEL_PIPE_FFT` | dealiased transform sizes: `smooth` (default: the smallest 2^a 3^b 5^c with 2 nxd >= 3 nx + 1, nzd >= 3 M + 1), `ref` (dns-pipe's 2^k or 3 2^k from 3 nx, 3 M; the tests use it), `pow2` |
+| `CHANNEL_PIPE_REUSE=1` | keep the solve's factorisations of the last three lambdas (the RK substeps at a fixed deltat) and solve only the right-hand side when one recurs; about 6.4x the band memory (Re_tau 550 on 4 GPUs: ~17-20 GB per rank, 153 -> 135 ms/step) |
+| `CHANNEL_PIPE_DT_BAND=f` | with `cflmax`: hold deltat while CFL*deltat stays in [f, 1]*cflmax, then reset it to the band middle (for `CHANNEL_PIPE_REUSE`; default: deltat = cflmax/CFL every step) |
 
 Performance (MI300A, amdflang): Re_tau 550 deck 657 ms/step on 1 GPU, 197 ms/step on 4 GPUs of
 one node (3.3x).
