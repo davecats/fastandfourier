@@ -130,6 +130,8 @@ module pipe_linsolve
   integer(C_INT), save :: nl = 0, ngr = 0, lmean = 0
   integer(C_INT), save :: n_dr = 0, n_ds = 0, n_ur = 0, n_us = 0, n_gs = 0, n_gr = 0
   integer(C_INT), allocatable, save :: lix(:), lm(:), ln0(:), off_dr(:), off_ds(:), off_ur(:), off_gs(:)
+  ! bln0(ib): the lowest first own node of the lines of block ib
+  integer(C_INT), allocatable, save :: bln0(:)
   integer(C_INT), allocatable, save :: gix(:), giz(:)
   ! Batches of lines (ranges of ix, the same on every y rank) for the two
   ! sweeps: a rank passes batch b on while its neighbour works on batch b + 1.
@@ -200,6 +202,11 @@ contains
         if (ix == 0 .and. iz == 0) lmean = l
       end do
     end do
+    allocate (bln0(0:(max(1, nl) - 1)/CB))
+    bln0 = huge(1_C_INT)
+    do l = 1, nl
+      bln0((l - 1)/CB) = min(bln0((l - 1)/CB), ln0(l))
+    end do
     off_dr = -1; off_ds = -1; off_ur = -1; off_gs = -1
     n_dr = 0; n_ds = 0; n_ur = 0; n_us = 0; n_gs = 0; n_gr = 0
     if (.not. py_last) then
@@ -269,7 +276,7 @@ contains
     !$omp target enter data map(alloc: b_dr, b_ds, b_ur, b_us)
 #endif
     allocate (b_gs(max(1, n_gs)), b_gr(max(1, n_gr)))
-    !$omp target enter data map(to: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
+    !$omp target enter data map(to: lix, lm, ln0, bln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
     !$omp target enter data map(alloc: LA, LX, LABC, LXBC, b_gs, b_gr, ucorrAbc, LU, MmS, WPS)
     if (lmean > 0 .and. abs(meanflowx) > 1.0d-10) then
       ucorr_row0 = NV*ln0(lmean); ucorr_top = top
@@ -371,7 +378,7 @@ contains
 #endif
   subroutine free_layout()
     if (.not. have_layout) return
-    !$omp target exit data map(delete: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
+    !$omp target exit data map(delete: lix, lm, ln0, bln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
     !$omp target exit data map(delete: LA, LX, LABC, LXBC, b_gs, b_gr, ucorrAbc, LU, MmS, WPS)
 #if defined(HAVE_HIP)
     call omp_target_free(p_dr, omp_get_default_device()); call omp_target_free(p_ds, omp_get_default_device())
@@ -385,7 +392,7 @@ contains
     !$omp target exit data map(delete: ucw)
     deallocate (ucw)
     if (allocated(ucorrA)) deallocate (ucorrA, ucS, ucbcS)
-    deallocate (lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz)
+    deallocate (lix, lm, ln0, bln0, off_dr, off_ds, off_ur, off_gs, gix, giz)
     deallocate (bat_l, bo_dr, bo_ds, bo_ur, bo_us)
     deallocate (LA, LX, LABC, LXBC, b_gs, b_gr, LU, MmS, WPS)
     have_layout = .false.
@@ -1029,7 +1036,7 @@ contains
     complex(C_DOUBLE_COMPLEX) :: sc, xw(BW)
     l_a = lfirst; l_b = llast; l_rhi = NV*(py_hi + 1) + NV - 1; l_s = cur_slot
     !$omp target teams distribute parallel do default(none) &
-    !$omp shared(LA, LX, ln0, off_ur, b_ur, l_a, l_b, l_rhi, l_s) private(l, q, ib, i, o, rlo, sc, xw)
+    !$omp shared(LA, LX, ln0, bln0, off_ur, b_ur, l_a, l_b, l_rhi, l_s) private(l, q, ib, i, o, rlo, sc, xw)
     do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       rlo = NV*ln0(l)
@@ -1043,17 +1050,24 @@ contains
         LX(q, rlo - ${NV - k}$, ib) = xw(${NV - k}$)
 #:endfor
       end if
-      do i = rlo, l_rhi
-        sc = 0.0d0
+      ! every line of the block steps through the same rows (from the block's
+      ! lowest first row), so that the lanes of a wavefront read one row of LA
+      ! and LX together; a line skips the rows below its own first row (starting
+      ! at its own row, the lanes were up to tens of rows apart and fetched
+      ! ~7x the data)
+      do i = NV*bln0(ib), l_rhi
+        if (i >= rlo) then
+          sc = 0.0d0
 #:for j in range(-BW, 0)
-        sc = sc + LA(q, ${j}$, i, ib, l_s)*xw(${-j}$)
+          sc = sc + LA(q, ${j}$, i, ib, l_s)*xw(${-j}$)
 #:endfor
-        sc = LX(q, i, ib) - sc
-        LX(q, i, ib) = sc
+          sc = LX(q, i, ib) - sc
+          LX(q, i, ib) = sc
 #:for d in range(BW, 1, -1)
-        xw(${d}$) = xw(${d - 1}$)
+          xw(${d}$) = xw(${d - 1}$)
 #:endfor
-        xw(1) = sc
+          xw(1) = sc
+        end if
       end do
     end do
   end subroutine backsubstitute_lines
