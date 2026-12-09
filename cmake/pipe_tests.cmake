@@ -47,6 +47,12 @@ add_pipe_steps_test(test_pipe_steps_npy3 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3)
 add_pipe_steps_test(test_pipe_steps_npy4 4 ${PIPE_TEST_DATA} CHANNEL_NPY=4)
 add_pipe_steps_test(test_pipe_steps_npy3_fft 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=fft)
 add_pipe_steps_test(test_pipe_steps_npy3_list 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12)
+# The kept factorisations (fixed deltat: from the second step on, every solve
+# runs the right-hand side only), alone and with each special case of the y split.
+add_pipe_steps_test(test_pipe_steps_reuse 1 ${PIPE_TEST_DATA} CHANNEL_PIPE_REUSE=1)
+add_pipe_steps_test(test_pipe_steps_npy3_reuse 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_REUSE=1)
+add_pipe_steps_test(test_pipe_steps_npy4_reuse 4 ${PIPE_TEST_DATA} CHANNEL_NPY=4 CHANNEL_PIPE_REUSE=1)
+add_pipe_steps_test(test_pipe_steps_npy3_list_reuse 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12 CHANNEL_PIPE_REUSE=1)
 
 # The x/z split, alone and with the y split, on the second reference case
 # (data_x6: 6 axial modes, so they divide over 2 and 3 ranks; nzd = 24).
@@ -95,4 +101,5 @@ foreach(tbc flux temperature)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3 ${tbc} 3 CHANNEL_NPY=3)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy4 ${tbc} 4 CHANNEL_NPY=4)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3_list ${tbc} 3 CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12)
+    add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3_reuse ${tbc} 3 CHANNEL_NPY=3 CHANNEL_PIPE_REUSE=1)
 endforeach()

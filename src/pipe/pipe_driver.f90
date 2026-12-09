@@ -50,6 +50,7 @@ module pipe_driver
   integer, parameter :: NT = 5
   real(C_DOUBLE), save :: tstage(NT) = 0.0d0
   integer, save :: nsteps = 0, ntimed = 0
+  real(C_DOUBLE), save :: dt_band = -1.0d0   ! CHANNEL_PIPE_DT_BAND, read at the first outstats
   character(len=9), parameter :: tname(NT) = ['outstats ', 'buildrhs ', 'linsolve ', 'flowrate ', 'step     ']
 
 contains
@@ -194,7 +195,7 @@ contains
     logical :: l_scal
     integer(C_INT) :: iy, ix, iz, lo, hi, l_nx0, l_nxN, l_nz, umax
     integer :: ierr
-    character(len=64) :: name
+    character(len=64) :: name, bandtxt
     complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :), Gs(:, :, :)
 
     allocate (slice_en(0:ny), umean(0:ny), slice_ut(0:ny), tmean(0:ny))
@@ -262,7 +263,25 @@ contains
       qwall = d1n(-1)*tmean(ny - 2) + d1n(0)*tmean(ny - 1) + d1n(1)*tmean(ny)
       nu = 2*qwall/(th_w - th_b)
     end if
-    if (abs(cflmax) > 1.0d-15) deltat = cflmax/cflm
+    if (abs(cflmax) > 1.0d-15) then
+      ! CHANNEL_PIPE_DT_BAND=f (0 < f < 1): deltat is held while CFL*deltat stays
+      ! within [f, 1]*cflmax and then set to the middle of the band, so that the
+      ! kept factorisations of the solve (CHANNEL_PIPE_REUSE=1) stay valid
+      ! between changes.  Default: deltat = cflmax/CFL every step (dns-pipe).
+      if (dt_band < 0) then
+        dt_band = 0.0d0
+        if (env_text('CHANNEL_PIPE_DT_BAND', bandtxt)) read (bandtxt, *) dt_band
+        if (.not. (dt_band >= 0 .and. dt_band < 1)) then
+          if (has_terminal) print *, 'ERROR: CHANNEL_PIPE_DT_BAND needs 0 <= f < 1'
+          error stop 1
+        end if
+      end if
+      if (dt_band == 0) then
+        deltat = cflmax/cflm
+      else if (cflm*deltat > cflmax .or. cflm*deltat < dt_band*cflmax) then
+        deltat = 0.5d0*(1 + dt_band)*cflmax/cflm
+      end if
+    end if
     if (has_terminal) then
       shear = -(d1n(-1)*umean(ny - 2) + d1n(0)*umean(ny - 1) + d1n(1)*umean(ny))
       if (pipe_scalar) then
