@@ -16,6 +16,7 @@ program test_pipe_buildrhs
   use pipe_test_utils
   implicit none
   complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :), Gref(:, :, :, :), Gout(:, :, :, :)
+  complex(C_DOUBLE_COMPLEX), allocatable :: pd(:, :, :, :)
   character(len=4096) :: dir
   character(len=1) :: k, km1
   integer :: nfail, isub
@@ -32,7 +33,13 @@ program test_pipe_buildrhs
     pold = 0
     if (isub > 1) then
       call read_dump_old(trim(dir)//'/old'//km1//'.bin', G)
-      call pipe_scatter(G, pold)
+      ! (through a double copy: pold is single with CHANNEL_SINGLE)
+      allocate (pd(lbound(pold, 1):ubound(pold, 1), lbound(pold, 2):ubound(pold, 2), &
+                   lbound(pold, 3):ubound(pold, 3), lbound(pold, 4):ubound(pold, 4)))
+      pd = 0
+      call pipe_scatter(G, pd)
+      pold = pd
+      deallocate (pd)
     end if
     call pipe_pold_to_device()
     call pipe_V_to_device()
@@ -47,7 +54,11 @@ program test_pipe_buildrhs
     call compare_fields('buildrhs substep '//k, Gout, Gref, 1.0d-13, nfail)
     Gout = 0
     call pipe_pold_from_device()
-    call gather_rows(pold, Gout)
+    allocate (pd(lbound(pold, 1):ubound(pold, 1), lbound(pold, 2):ubound(pold, 2), &
+                 lbound(pold, 3):ubound(pold, 3), lbound(pold, 4):ubound(pold, 4)))
+    pd = pold
+    call gather_rows(pd, Gout)
+    deallocate (pd)
     call read_dump_old(trim(dir)//'/old'//k//'.bin', Gref)
     call compare_fields('oldrhs substep '//k, Gout, Gref, 1.0d-13, nfail, 1)
     deallocate (Gout)
