@@ -20,6 +20,8 @@ module pipe_setup
   implicit none
   private
 
+  integer(C_INT), parameter :: FFT_REF = 0, FFT_SMOOTH = 1, FFT_POW2 = 2
+
   public :: pipe_deck, read_cyl_in, deck_value, normalize_deck, fft_fit, pipe_default_grid, &
             pipe_transform_sizes, pipe_setup_derivatives, pipe_set_rinv, pipe_set_ownership, &
             pipe_ysplit_rows
@@ -208,9 +210,10 @@ contains
 
   end subroutine read_cyl_in
 
-  ! dns-pipe's FFTfit: at least 8, and 2^k or 3*2^k.
-  logical function fft_fit(n_in)
-    integer(C_INT), intent(in) :: n_in
+  ! A transform size: at least 8, and per sizes (CHANNEL_PIPE_FFT):
+  ! FFT_REF 2^k or 3*2^k (dns-pipe's FFTfit), FFT_SMOOTH 2^a 3^b 5^c, FFT_POW2 2^k.
+  logical function fft_fit(n_in, sizes)
+    integer(C_INT), intent(in) :: n_in, sizes
     integer(C_INT) :: n
     n = n_in
     if (n < 8) then
@@ -220,7 +223,20 @@ contains
     do while (mod(n, 2) == 0)
       n = n/2
     end do
-    fft_fit = (n == 1 .or. n == 3)
+    select case (sizes)
+    case (FFT_SMOOTH)
+      do while (mod(n, 3) == 0)
+        n = n/3
+      end do
+      do while (mod(n, 5) == 0)
+        n = n/5
+      end do
+      fft_fit = n == 1
+    case (FFT_POW2)
+      fft_fit = n == 1
+    case default
+      fft_fit = (n == 1 .or. n == 3)
+    end select
   end function fft_fit
 
   ! The grid of a run without restart file: y(i) = tanh(htcoef i/ny)/tanh(htcoef)
@@ -258,15 +274,39 @@ contains
     y(ny + 1) = 2.0d0*y(ny) - y(ny - 1)
   end subroutine pipe_ghost_rows
 
-  ! nxd (axial) and the azimuthal sizes nzdy(iy), as pipedata.cpl:
-  ! nxd = 3 nx/2 - 1 and nzdy = 3 M(iy) - 1, each raised to the next fft_fit
-  ! size, with M(iy) the largest mode present at radius iy.  nzd = max nzdy.
+  ! nxd (axial) and the azimuthal sizes nzdy(iy), with M(iy) the largest mode
+  ! present at radius iy; nzd = max nzdy.  CHANNEL_PIPE_FFT:
+  !   ref     as pipedata.cpl: nxd >= 3 nx/2, nzdy >= 3 M, raised to 2^k or 3*2^k.
+  !           Not quite alias-free when the minimum itself fits (2 nxd = 3 nx:
+  !           mode 2 nx falls on -nx; nzdy = 3 M: mode 2 M on -M).  The tests
+  !           against dns-pipe's output use it.
+  !   smooth  (default) the alias-free minimum 2 nxd >= 3 nx + 1, nzdy >= 3 M + 1,
+  !           raised to 2^a 3^b 5^c.  At Re_tau 550 (nx = nz = 384): nxd 600 and
+  !           nzd 1200 instead of 768 and 1536.
+  !   pow2    the alias-free minimum raised to 2^k (a check: smooth and pow2 give
+  !           the same products to round-off).
   subroutine pipe_transform_sizes()
-    integer(C_INT) :: iy, m
-    nxd = 3*nx/2 - 1
+    integer(C_INT) :: iy, m, sizes, extra
+    character(len=64) :: mode
+    sizes = FFT_SMOOTH
+    if (env_text('CHANNEL_PIPE_FFT', mode)) then
+      select case (trim(mode))
+      case ('smooth')
+      case ('ref')
+        sizes = FFT_REF
+      case ('pow2')
+        sizes = FFT_POW2
+      case default
+        print *, 'ERROR: CHANNEL_PIPE_FFT = "', trim(mode), '": smooth, ref or pow2'
+        error stop 1
+      end select
+    end if
+    extra = merge(0, 1, sizes == FFT_REF)
+    ! the first candidate is the minimum: nxd = 3 nx/2 (ref), ceil((3 nx + 1)/2)
+    nxd = (3*nx + 2*extra)/2 - 1
     do
       nxd = nxd + 1
-      if (fft_fit(nxd)) exit
+      if (fft_fit(nxd, sizes)) exit
     end do
     if (allocated(nzdy)) deallocate (nzdy)
     if (allocated(mmaxy)) deallocate (mmaxy)
@@ -279,10 +319,10 @@ contains
         if (iy >= iy0(m)) exit
       end do
       mmaxy(iy) = m
-      nzdy(iy) = 3*m - 1
+      nzdy(iy) = 3*m - 1 + extra
       do
         nzdy(iy) = nzdy(iy) + 1
-        if (fft_fit(nzdy(iy))) exit
+        if (fft_fit(nzdy(iy), sizes)) exit
       end do
     end do
     nzdy(-1) = nzdy(0); nzdy(ny + 1) = nzdy(ny)

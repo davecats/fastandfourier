@@ -546,8 +546,9 @@ contains
     ! As channel's assemble_vvdz: the retained modes |iz| <= mmaxy(i) are a
     ! transpose (VVdz z-fastest, V y-fastest), done in 8 x 8 (iz, i) tiles, the
     ! y tiles on 128-byte lines of V (offset sy); then the rest of every z line
-    ! zero, z-innermost.  Where the two halves of a short line would meet, the
-    ! positive mode wins, as before.
+    ! the gap between the halves zero, z-innermost (the z transforms use only
+    ! the first nzdy(i) points of a line, and nothing else reads beyond them).
+    ! Where the two halves of a short line would meet, the positive mode wins.
     addr = transfer(c_loc(V(y_first, -nz, nx0, m)), addr)
     sy = int(modulo(addr/(storage_size(V)/8), 8_C_INTPTR_T), C_INT)
     !$omp target teams distribute parallel do collapse(5) default(none) &
@@ -578,7 +579,7 @@ contains
         do k = 1, l_nzd
           n = nzdy(i); mm = mmaxy(i)
           if (k - 1 <= mm) cycle
-          if (k <= n .and. k - 1 - n >= -mm) cycle
+          if (k > n - mm) cycle
           VVdz(k, j, i, l_to) = 0
         end do
       end do
