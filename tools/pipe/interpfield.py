@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Interpolate a pipe field file onto the grid of another deck.
 
-  interpfield.py src.dat deck.in out.dat [--noise 1e-5] [--seed 1]
+  interpfield.py src.dat deck.in out.dat [--noise 1e-5] [--seed 1] [--xrepeat k]
 
 The target grid is the deck's (pipe_default_grid: tanh stretching, iy0 rule).
 Fourier modes are copied (ix <= min(nx), |m| <= min(nz)), each mode is
@@ -12,6 +12,11 @@ mode's iy0 are 0).  Modes the source does not have (ix > nx_src or
 amplitude --noise (one random coefficient per mode and component, ix = 0
 conjugate-symmetric).  The header takes Re, alpha0, htcoef, meanflowx from the
 deck, time 0.  The first time step makes the field solenoidal.
+
+--xrepeat k: the source repeated k times along the axis (a source of length L
+into a deck of length about k L): source mode ix becomes mode k ix, the modes
+in between get the noise.  The deck's alpha0 is taken as it is, so a deck of
+length L' != k L stretches the field by L'/(k L).
 """
 import argparse
 import os
@@ -45,6 +50,7 @@ def main():
     ap.add_argument('src'); ap.add_argument('deck'); ap.add_argument('out')
     ap.add_argument('--noise', type=float, default=1e-5)
     ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--xrepeat', type=int, default=1)
     a = ap.parse_args()
     ds, sx, sy, sz, ys, iys, data = read_field(a.src)
     # source: V[iy, ix, iz + sz, c]
@@ -61,12 +67,13 @@ def main():
     nx, ny, nz = int(d['nx']), int(d['ny']), int(d['nz'])
     h = float(d['htcoef'])
     y, iy0 = target_grid(ny, nz, h)
-    cx, cz = min(nx, sx), min(nz, sz)
+    k_x = a.xrepeat
+    cx, cz = min(nx // k_x, sx), min(nz, sz)
     rng = np.random.default_rng(a.seed)
     C = a.noise * (rng.normal(size=(nx + 1, 2 * nz + 1, 3)) + 1j * rng.normal(size=(nx + 1, 2 * nz + 1, 3)))
     C[0, :nz, :] = np.conj(C[0, :nz:-1, :])
     C[0, nz, :] = 0
-    C[:cx + 1, nz - cz:nz + cz + 1, :] = 0          # modes the source has
+    C[:k_x * cx + 1:k_x, nz - cz:nz + cz + 1, :] = 0          # modes the source has
     m = np.arange(-nz, nz + 1)
     mpow = np.minimum(np.abs(m), 2)
     head = 'nx=%d\tny=%d\tnz=%d\n' % (nx, ny, nz)
@@ -83,11 +90,12 @@ def main():
                 k = int(np.clip(np.searchsorted(ys, r) - 1, 0, sy - 1))
                 t = (r - ys[k]) / (ys[k + 1] - ys[k])
                 src = (1 - t) * S[k] + t * S[k + 1]
-                row[:cx + 1, nz - cz:nz + cz + 1, :] = src[:cx + 1, sz - cz:sz + cz + 1, :]
+                row[:k_x * cx + 1:k_x, nz - cz:nz + cz + 1, :] = src[:cx + 1, sz - cz:sz + cz + 1, :]
                 row += C * (r**mpow * (1 - r**2))[None, :, None]
             keep = iy >= iy0[np.abs(m)]
             f.write(np.ascontiguousarray(row[:, keep, :]).astype('<c16').tobytes())
-    print('wrote %s: %dx%dx%d from %dx%dx%d, noise %g in the new modes' % (a.out, nx, ny, nz, sx, sy, sz, a.noise))
+    print('wrote %s: %dx%dx%d from %dx%dx%d (x repeated %d times), noise %g in the new modes'
+          % (a.out, nx, ny, nz, sx, sy, sz, k_x, a.noise))
 
 
 if __name__ == '__main__':
