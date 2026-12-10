@@ -80,6 +80,7 @@ and out of Nu.
 | `CHANNEL_PIPE_CFL_DIAG=1` | print the CFL terms of the limiting rows (every 200 steps) |
 | `CHANNEL_PIPE_TIMING=1` | mean wall time per step of each stage at the end |
 | `CHANNEL_PIPE_SOLVE_BATCHES`, `CHANNEL_PIPE_SOLVE_TIMING=1` | batches of the pipelined r solve; its timing |
+| `CHANNEL_PIPE_TWIST=n` | twisted solve: the first n y ranks eliminate from the axis up, the others from the wall down, meeting between ranks n-1 and n (default 0: off; not with `CHANNEL_PIPE_REUSE`). Re_tau 1000 on 4 GPUs: n = 2 with `CHANNEL_PIPE_YSPLIT=cost:0.80`, 8 batches, 516 ms/step vs 550 untwisted (best split `cost:0.70`) |
 | `CHANNEL_PIPE_FFT` | dealiased transform sizes: `smooth` (default: the smallest 2^a 3^b 5^c with 2 nxd >= 3 nx + 1, nzd >= 3 M + 1), `ref` (dns-pipe's 2^k or 3 2^k from 3 nx, 3 M; the tests use it), `pow2` |
 | `CHANNEL_PIPE_REUSE=1` | keep the solve's factorisations of the last three lambdas (the RK substeps at a fixed deltat) and solve only the right-hand side when one recurs; about 6.4x the band memory (Re_tau 550 on 4 GPUs: ~17-20 GB per rank, 153 -> 135 ms/step) |
 | `CHANNEL_PIPE_DT_BAND=f` | with `cflmax`: hold deltat while CFL*deltat stays in [f, 1]*cflmax, then reset it to the band middle (for `CHANNEL_PIPE_REUSE`; default: deltat = cflmax/CFL every step) |
