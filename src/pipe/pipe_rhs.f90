@@ -596,10 +596,10 @@ contains
     integer(C_INT), intent(in) :: c0, c1
     real(C_DOUBLE), intent(inout) :: rx0(:, :, ny0 - 2:), rx1(:, :, ny0 - 2:)
     complex(C_DOUBLE_COMPLEX), intent(out) :: out(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN)
-    integer(C_INT) :: i, j, k, ix, iz, y_first, y_last, l_nx0, l_nxN, l_nz, n1, n2, n3
+    integer(C_INT) :: i, j, k, ix, iz, y_first, y_last, l_nx0, l_nxN, l_nz, n1, n2, n3, k0
     real(C_DOUBLE) :: sx
     y_first = fft_y0; y_last = fft_yN; l_nx0 = nx0; l_nxN = nxN; l_nz = nz
-    n1 = size(rx0, 1); n2 = size(rx0, 2); n3 = size(rx0, 3)
+    n1 = size(rx0, 1); n2 = size(rx0, 2); n3 = size(rx0, 3); k0 = ny0 - 3
     sx = 1.0d0/(2.0d0*nxd)
     call acquire_workspace('pipe_cv')
     call pipe_assemble(c0, 1)
@@ -607,11 +607,11 @@ contains
     call pipe_assemble(c1, 1)
     call vvdz_to_real_x(rx1, 'pipe_cv_to_real')
     !$omp target teams distribute parallel do collapse(3) default(none) &
-    !$omp shared(rx0, rx1, n1, n2, n3, sx) private(i, j, k)
+    !$omp shared(rx0, rx1, n1, n2, n3, sx, k0) private(i, j, k)
     do k = 1, n3
       do j = 1, n2
         do i = 1, n1
-          rx0(i, j, ny0 - 3 + k) = sx*rx0(i, j, ny0 - 3 + k)*rx1(i, j, ny0 - 3 + k)
+          rx0(i, j, k0 + k) = sx*rx0(i, j, k0 + k)*rx1(i, j, k0 + k)
         end do
       end do
     end do
