@@ -48,7 +48,7 @@ module pipe_rhs
   use pipe_grid
   use pipe_fields
   use spectral_products, only: rhs_stash, spectral_products_allocate
-  use ff_transforms, only: transform_to_physical, transform_back_and_build_rhs
+  use ff_transforms, only: transform_to_physical, transform_back_and_build_rhs, vvdz_to_real_x, real_x_to_vvdz
   use ffts
   use fft_kinds, only: fk
   use env_options, only: env_flag, env_text
@@ -60,6 +60,7 @@ module pipe_rhs
   private
 
   public :: pipe_rhs_init, pipe_buildrhs, pipe_rhs_free, pipe_rk_implicit, pipe_start_cfl
+  public :: pipe_component_product
   public :: pipe_pold_to_device, pipe_pold_from_device, pipe_V_to_device, pipe_V_from_device, pipe_prhs_from_device
 
   real(C_DOUBLE), parameter :: PI = 3.141592653589793238462643383279502884d0
@@ -586,6 +587,52 @@ contains
     end do
     call ztransform(to, .false.)
   end subroutine pipe_assemble
+
+  ! For the statistics: the dealiased product of components c0 and c1 of V into
+  ! out (all rows of V; 0 outside |m| <= mmaxy(iy)), through each radius's own
+  ! azimuthal transform as the right-hand side; rx0 and rx1 are physical-space
+  ! slabs of the shape of vvdz_to_real_x's.
+  subroutine pipe_component_product(c0, c1, rx0, rx1, out)
+    integer(C_INT), intent(in) :: c0, c1
+    real(C_DOUBLE), intent(inout) :: rx0(:, :, ny0 - 2:), rx1(:, :, ny0 - 2:)
+    complex(C_DOUBLE_COMPLEX), intent(out) :: out(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN)
+    integer(C_INT) :: i, j, k, ix, iz, y_first, y_last, l_nx0, l_nxN, l_nz, n1, n2, n3
+    real(C_DOUBLE) :: sx
+    y_first = fft_y0; y_last = fft_yN; l_nx0 = nx0; l_nxN = nxN; l_nz = nz
+    n1 = size(rx0, 1); n2 = size(rx0, 2); n3 = size(rx0, 3)
+    sx = 1.0d0/(2.0d0*nxd)
+    call acquire_workspace('pipe_cv')
+    call pipe_assemble(c0, 1)
+    call vvdz_to_real_x(rx0, 'pipe_cv_to_real')
+    call pipe_assemble(c1, 1)
+    call vvdz_to_real_x(rx1, 'pipe_cv_to_real')
+    !$omp target teams distribute parallel do collapse(3) default(none) &
+    !$omp shared(rx0, rx1, n1, n2, n3, sx) private(i, j, k)
+    do k = 1, n3
+      do j = 1, n2
+        do i = 1, n1
+          rx0(i, j, ny0 - 3 + k) = sx*rx0(i, j, ny0 - 3 + k)*rx1(i, j, ny0 - 3 + k)
+        end do
+      end do
+    end do
+    call real_x_to_vvdz(rx0, 'pipe_cv_to_spectral')
+    call ztransform(1, .true.)
+    !$omp target teams distribute parallel do collapse(3) default(none) &
+    !$omp shared(out, VVdz, nzdy, mmaxy, y_first, y_last, l_nx0, l_nxN, l_nz) private(i, ix, iz, k)
+    do ix = l_nx0, l_nxN
+      do iz = -l_nz, l_nz
+        do i = y_first, y_last
+          if (abs(iz) > mmaxy(i)) then
+            out(i, iz, ix) = 0
+          else
+            k = merge(iz + 1, nzdy(i) + iz + 1, iz >= 0)
+            out(i, iz, ix) = VVdz(k, ix - l_nx0 + 1, i, 1)/real(nzdy(i), C_DOUBLE)
+          end if
+        end do
+      end do
+    end do
+    call release_workspace('pipe_cv')
+  end subroutine pipe_component_product
 
   subroutine pipe_zforward(from)
     integer(C_INT), intent(in) :: from

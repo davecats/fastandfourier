@@ -33,6 +33,11 @@ module pipe_setup
     ! theta's start field (sfield*.dat); default: restart_file with vfield -> sfield
     character(len=:), allocatable :: scalar_restart_file
     logical :: flow_given = .false.    ! meanflowx rather than meanpx
+    ! the convection-velocity statistics (channel's [convvelo] section as
+    ! convvelo_<key>; on with convvelo_dt_compute > 0)
+    real(C_DOUBLE) :: cv_dt_compute = -1.0d0, cv_t_start = -huge(1.0d0), cv_dt_write = -1.0d0
+    character(len=:), allocatable :: cv_mode
+    logical :: cv_direct = .false.
   end type pipe_deck
 
 contains
@@ -181,6 +186,17 @@ contains
         error stop 1
       end if
     end block v_scalar
+
+    v_convvelo: block
+      character(len=:), allocatable :: s
+      s = deck_value(text, 'convvelo_dt_compute', f); if (f) read (s, *) deck%cv_dt_compute
+      s = deck_value(text, 'convvelo_t_start', f); if (f) read (s, *) deck%cv_t_start
+      s = deck_value(text, 'convvelo_dt_write', f); if (f) read (s, *) deck%cv_dt_write
+      deck%cv_mode = deck_value(text, 'convvelo_output_mode', f)
+      if (.not. f) deck%cv_mode = 'full'
+      s = deck_value(text, 'convvelo_direct', f)
+      deck%cv_direct = f .and. (s == 'yes' .or. s == 'YES' .or. s == 'true' .or. s == 'TRUE' .or. s == 'T')
+    end block v_convvelo
 
   contains
 

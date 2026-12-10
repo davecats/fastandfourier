@@ -34,6 +34,9 @@ module pipe_driver
   use pipe_flowrate
   use pipe_tsolve
   use pipe_rhs
+  use pipe_convvelo_ops, only: pipe_cv_init, pipe_cv_free
+  use pipe_convvelo, only: configure_convvelo_values, init_convvelo_runtime, advance_convvelo_runtime, &
+                           finalize_convvelo_runtime, convvelo_enabled
   use mpi_transpose, only: init_MPI, free_MPI
   use env_options, only: env_int, env_text
   use ffts
@@ -111,6 +114,15 @@ contains
     if (pipe_scalar) call scalar_start(deck, restart)
     flowx = 0.0d0
 
+    ! the convection-velocity statistics (t_start defaults to the start time)
+    call configure_convvelo_values(deck%cv_dt_compute > 0, deck%cv_mode, deck%cv_direct, &
+                                   merge(time, deck%cv_t_start, deck%cv_t_start == -huge(1.0d0)), &
+                                   deck%cv_dt_compute, deck%cv_dt_write)
+    if (convvelo_enabled) then
+      call pipe_cv_init()
+      call init_convvelo_runtime()
+    end if
+
     if (has_terminal) then
       write (*, '(A,I0,A,I0)') 'nproc=', nproc, char(9)//'npxz=', npxz
       write (*, '(A,I0,A,I0,A,I0,A,G0.6,A,G0.6,A,G0.6)') 'nx=', nx, char(9)//'ny=', ny, char(9)//'nz=', nz, &
@@ -151,6 +163,8 @@ contains
         t(3) = MPI_Wtime()
         acc(2:4) = acc(2:4) + (t(1:3) - t(0:2))
       end do
+      ! the statistics of the new time level (V and the pressure of its last solve)
+      if (convvelo_enabled) call advance_convvelo_runtime()
       acc(5) = MPI_Wtime() - t0
       if (nsteps == 2) call pipe_solve_timing_reset()
       if (nsteps >= 3) then
@@ -179,6 +193,10 @@ contains
   subroutine pipe_finalize()
     integer :: ierr
     call print_timing()
+    if (convvelo_enabled) then
+      call finalize_convvelo_runtime()
+      call pipe_cv_free()
+    end if
     if (runtime_open) close (runtime_unit)
     runtime_open = .false.
     call pipe_rhs_free()

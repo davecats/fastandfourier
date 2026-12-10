@@ -1,0 +1,7 @@
+#include "build_options.h"
+#! The pipe's convection-velocity statistics (see common/io/convvelo_core.fypph and
+#! pipe_convvelo_ops): the channel's catalogue, accumulators and file format,
+#! with r for y.
+#:set CV_GEOM = 'pipe'
+#:set CV_MODULE = 'pipe_convvelo'
+#:include "convvelo_core.fypph"

@@ -69,6 +69,29 @@ With `tbc=flux` the discrete wall flux and sink differ by O(dr^2), so theta drif
 slowly (2e-5 per R/U_b at ny = 40, Re 100); the drift drops out of the buoyancy at a fixed flow rate
 and out of Nu.
 
+## Convection-velocity statistics
+
+The channel's `[convvelo]` statistics (the same field catalogue, accumulators and file format,
+`src/common/io/convvelo_core.fypph`), switched on in the deck:
+
+| key | |
+|---|---|
+| `convvelo_dt_compute` | sampling interval (> 0 switches the statistics on) |
+| `convvelo_t_start` | first sample time (default: the start time) |
+| `convvelo_dt_write` | write `convvelo.<i>.bin` and restart the averages every this much time (default: once, at the end) |
+| `convvelo_output_mode` | `full` (default), `minimal` or `none` |
+| `convvelo_direct` | `true`: also the direct dt estimator fields |
+
+The fields are the time-averaged conj(a) b per (r, m, ix) with y read as r: `v_cross_dpdy` is
+conj(v) dp/dr, `*_dy*` are radial derivatives (explicit five-point stencils on the stretched grid,
+mirrored across the axis with the parity of the component), products are dealiased through each
+radius's own azimuthal transform and kept to |m| <= mmax(r), and p is the pressure of the last
+coupled solve (half its p unknown: the solve's pressure carries the implicit weight alpha_k dt, the
+explicit terms it balances 2 alpha_k dt).  The layout file is `convvelo.bin.fields`.  One y rank only
+(`CHANNEL_NPY=1`).  `test_pipe_convvelo` checks one sample with `tools/pipe/check_convvelo.py`
+(cross-correlations, derivatives and products to round-off against the field file, the pressure to
+0.5 % against the mean radial momentum balance dP/dr = -(r <vv>)'/r + <ww>/r).
+
 ## Environment
 
 | variable | meaning |
@@ -93,10 +116,11 @@ one node (3.3x).
 | script | does |
 |---|---|
 | `initfield.py deck out.dat` | Poiseuille + perturbations in the low modes + noise in all modes |
-| `interpfield.py src.dat deck out.dat` | a field onto another grid (modes copied, linear in r), noise in the new modes |
+| `interpfield.py src.dat deck out.dat [--xrepeat k]` | a field onto another grid (modes copied, linear in r), noise in the new modes; `--xrepeat k`: the source k times along the axis |
 | `pipestats.py out.txt vfield*.dat --tmin T --runtime Runtime.dat` | mean and rms profiles in wall units |
 | `compare_elkhoury.py stats.txt 180_Re_1.dat [plot.png]` | against El Khoury et al. (2013) data |
 | `check_scalar_laminar.py run_dir` | the mean U, theta of a laminar steady run against the 1-D solve |
+| `check_convvelo.py run_dir` | one convvelo sample against the field file of its time |
 | `compare_fieldfiles.py a.dat b.dat [tol]` | largest relative difference of two field files |
 | `pipecheck.py diff\|energy\|bessel\|besselcheck` | field differences, energy, exact Bessel-profile decay test |
 | `fieldspec.py`, `fieldgrowth.py` | energy per (radius, ix, \|m\|); growing modes between fields |

@@ -276,6 +276,16 @@ CONTAINS
     character(len=*), intent(in) :: label
 
     call IFT(VVdz(:, :, :, 1))
+    call vvdz_to_real_x(rx, label)
+  END SUBROUTINE spectral_field_to_real_x
+
+  ! The x half of spectral_field_to_real_x: VVdz(:,:,:,1), already in physical
+  ! space in z, to physical space in x (the pipe transforms z per radius itself).
+  SUBROUTINE vvdz_to_real_x(rx, label)
+    IMPLICIT NONE
+    real(C_DOUBLE), intent(out) :: rx(:, :, ny0 - 2:)
+    character(len=*), intent(in) :: label
+
     call transpose_zTOx(VVdz(:, :, :, 1), VVdx(:, :, :, 1), label)
     call zero_vvdx_hft(1)
 #ifdef CHANNEL_SINGLE
@@ -286,7 +296,7 @@ CONTAINS
 #else
     call RFT(VVdx(:, :, :, 1), rx)
 #endif
-  END SUBROUTINE spectral_field_to_real_x
+  END SUBROUTINE vvdz_to_real_x
 
 #ifdef CHANNEL_SINGLE
   SUBROUTINE copy_x_to_double(src, dst)
@@ -327,13 +337,7 @@ CONTAINS
     y_first = ny0
     y_last = nyN
 
-#ifdef CHANNEL_SINGLE
-    call copy_x_from_double(rx, products(:, :, :, 1))
-    call HFT(products(:, :, :, 1), VVdx(:, :, :, 1))
-#else
-    call HFT(rx, VVdx(:, :, :, 1))
-#endif
-    call transpose_xTOz(VVdx(:, :, :, 1), VVdz(:, :, :, 1), label)
+    call real_x_to_vvdz(rx, label)
     call FFT(VVdz(:, :, :, 1))
     !$omp target teams distribute parallel do collapse(3) default(none) &
     !$omp shared(VVdz, nx0, nxN, ny, y_first, y_last, nz, field) private(ix, iz, iy)
@@ -354,4 +358,20 @@ CONTAINS
       end do
     end do
   END SUBROUTINE real_x_to_spectral_field
+
+  ! The x half of real_x_to_spectral_field: rx to VVdz(:,:,:,1), still in
+  ! physical space in z.
+  SUBROUTINE real_x_to_vvdz(rx, label)
+    IMPLICIT NONE
+    real(C_DOUBLE), intent(in) :: rx(:, :, ny0 - 2:)
+    character(len=*), intent(in) :: label
+
+#ifdef CHANNEL_SINGLE
+    call copy_x_from_double(rx, products(:, :, :, 1))
+    call HFT(products(:, :, :, 1), VVdx(:, :, :, 1))
+#else
+    call HFT(rx, VVdx(:, :, :, 1))
+#endif
+    call transpose_xTOz(VVdx(:, :, :, 1), VVdz(:, :, :, 1), label)
+  END SUBROUTINE real_x_to_vvdz
 end module ff_transforms
