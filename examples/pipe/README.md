@@ -52,6 +52,7 @@ Optional deck keys (a deck without `Pr` runs as before, and dns-pipe ignores the
 | `ri` | Boussinesq force `ri*theta` along +x (the flow direction): gravity along -x, `ri = Gr/Re^2`; negative for opposed flow (default 0: passive) |
 | `tbc` | `flux` (default) or `temperature` |
 | `qw` | `tbc=flux`: d theta/dr at the wall (mean mode; the fluctuations have zero wall gradient), with the sink `-gamma u`, `gamma = kappa qw/meanflowx`, which balances the wall flux (T = theta + gamma x, a pipe heated along x; needs `meanflowx`) |
+| `qshape` | `tbc=flux`: azimuthal shape of the wall flux, `uniform` (default) or `halfsine`: `qw pi sin(phi)` on `0 < phi < pi`, 0 on the other half (nekRS bccode 2; azimuthal mean `qw`, so the sink is unchanged). Fourier series `1 + pi/2 sin(phi) - 2 sum_{k even} cos(k phi)/(k^2 - 1)`, applied per azimuthal mode of the `ix = 0` lines; laminar check `tools/pipe/check_scalar_halfsine.py` (theta_m = qw c_m r^|m|/|m| without buoyancy) |
 | `tw`, `tb` | `tbc=temperature`: theta at the wall (mean mode; fluctuations 0) and the volume mean `2 int(theta r dr)`, held by a uniform source set after each solve |
 | `scalar_restart_file` | theta's start field; default the restart file's name with `vfield` -> `sfield` if it exists, else the laminar profile (flux) or `tb` inside and `tw` at the wall |
 

@@ -106,7 +106,7 @@ function(add_pipe_scalar_test name tbc nprocs)
     set_tests_properties(${name} PROPERTIES PROCESSORS ${nprocs} ENVIRONMENT "${ARGN}")
 endfunction()
 
-foreach(tbc flux temperature)
+foreach(tbc flux halfsine temperature)
     add_pipe_scalar_test(test_pipe_scalar_${tbc} ${tbc} 1)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy2 ${tbc} 2 CHANNEL_NPY=2)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3 ${tbc} 3 CHANNEL_NPY=3)
@@ -115,6 +115,15 @@ foreach(tbc flux temperature)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3_reuse ${tbc} 3 CHANNEL_NPY=3 CHANNEL_PIPE_REUSE=1)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3_twist ${tbc} 3 CHANNEL_NPY=3 CHANNEL_PIPE_TWIST=2)
 endforeach()
+
+# The half-sine wall flux (qshape=halfsine; halfsine.in above is flux.in with it):
+# laminar flow from initfield.py --amp 0 at Pr 0.005 (diffusion time ~ 3),
+# the modes m /= 0 of theta against qw c_m r^|m|/|m| (tools/pipe/check_scalar_halfsine.py).
+set(_hs_dir ${CMAKE_CURRENT_BINARY_DIR}/test_pipe_scalar_halfsine_laminar.run)
+file(MAKE_DIRECTORY ${_hs_dir})
+add_test(NAME test_pipe_scalar_halfsine_laminar WORKING_DIRECTORY ${_hs_dir}
+         COMMAND sh -c "cp ${CMAKE_SOURCE_DIR}/tests/pipe/halfsine/cyl.in . && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/initfield.py cyl.in init.dat --amp 0 --noise 0 && ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:ff> pipe ${MPIEXEC_POSTFLAGS} > out.log && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/check_scalar_halfsine.py .")
+set_tests_properties(test_pipe_scalar_halfsine_laminar PROPERTIES PROCESSORS 1)
 
 # The convection-velocity statistics (pipe_convvelo): one sample at t = 0.4 of
 # a perturbed laminar start field (initfield.py, fixed seed) with the scalar,

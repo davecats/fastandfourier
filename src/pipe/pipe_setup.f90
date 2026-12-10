@@ -177,6 +177,15 @@ contains
           error stop 1
         end if
         th_gamma = th_kappa*th_qw/meanflowx
+        s = deck_value(text, 'qshape', f)
+        if (.not. f) s = 'uniform'
+        select case (s)
+        case ('uniform'); th_qshape = QSHAPE_UNIFORM
+        case ('halfsine'); th_qshape = QSHAPE_HALFSINE
+        case default
+          print *, 'ERROR: '//trim(filename)//': qshape='//s//' (uniform or halfsine)'
+          error stop 1
+        end select
       else
         th_tw = rval('tw')
         s = deck_value(text, 'tb', f); if (f) read (s, *) th_tb

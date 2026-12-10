@@ -10,8 +10,10 @@
 !                        operator with kappa for ni (and its CHANNEL_PIPE_AXIS=limit
 !                        term for |m| = 1), f = prhs(:, :, :, 4);
 !   ny (the wall)        tbc=temperature: theta = th_tw (mean mode), 0 (others);
-!                        tbc=flux: d1n . theta(ny-2:ny) = th_qw (mean mode), 0
-!                        (others), with theta(ny-2) eliminated through row ny-1.
+!                        tbc=flux: d1n . theta(ny-2:ny) = qwm(m) for ix = 0 (th_qw
+!                        times the m-th coefficient of the flux shape th_qshape;
+!                        uniform: the mean mode only), 0 for ix /= 0, with
+!                        theta(ny-2) eliminated through row ny-1.
 !
 ! A three-point system, solved by a Thomas sweep from the wall towards the axis,
 ! theta(i) = g_i - l_i theta(i-1), the closure giving theta(iy0) directly from
@@ -71,6 +73,8 @@ module pipe_tsolve
   complex(C_DOUBLE_COMPLEX), allocatable, save :: TG(:, :, :)
   real(C_DOUBLE), allocatable, save :: b_dr(:), b_ds(:), b_ur(:), b_us(:)
   real(C_DOUBLE), save :: d1nl(-1:1) = 0.0d0
+  ! the wall flux of the ix = 0 lines per azimuthal mode (tbc=flux)
+  complex(C_DOUBLE_COMPLEX), allocatable, save :: qwm(:)
 
 contains
 
@@ -140,15 +144,20 @@ contains
     allocate (TL(CB, py_lo:py_hi + 1, 0:(max(1, nl) - 1)/CB), TG(CB, py_lo:py_hi + 1, 0:(max(1, nl) - 1)/CB))
     allocate (b_dr(max(1, n_dr + 2*ngr)), b_ds(max(1, n_ds + 2*ngs)), b_ur(max(1, n_ur)), b_us(max(1, n_us)))
     d1nl = d1n
-    !$omp target enter data map(to: lix, lm, ln0, odr, ods, our, ogs, gix, giz, dc)
+    allocate (qwm(-nz:nz))
+    do iz = -nz, nz
+      qwm(iz) = th_qw*pipe_qshape_coef(iz)
+    end do
+    !$omp target enter data map(to: lix, lm, ln0, odr, ods, our, ogs, gix, giz, dc, qwm)
     !$omp target enter data map(alloc: TL, TG, b_dr, b_ds, b_ur, b_us)
     have_layout = .true.
   end subroutine make_layout
 
   subroutine pipe_tsolve_free()
     if (.not. have_layout) return
-    !$omp target exit data map(delete: lix, lm, ln0, odr, ods, our, ogs, gix, giz, dc)
+    !$omp target exit data map(delete: lix, lm, ln0, odr, ods, our, ogs, gix, giz, dc, qwm)
     !$omp target exit data map(delete: TL, TG, b_dr, b_ds, b_ur, b_us)
+    deallocate (qwm)
     deallocate (lix, lm, ln0, odr, ods, our, ogs, gix, giz, TL, TG, b_dr, b_ds, b_ur, b_us)
     have_layout = .false.
   end subroutine pipe_tsolve_free
@@ -190,14 +199,14 @@ contains
     real(C_DOUBLE) :: a, b, c, l1, l2, li, piv, d0, drd, r, ri, lapl, cj, alpha, rm, e, fw, ca
     integer(C_INT) :: l, q, ib, ix, m, n0, iy, j
     integer(C_INT) :: l_nl, l_lo, l_hi, l_ny, l_top
-    real(C_DOUBLE) :: l_alfa0, l_lam, l_ka, l_qw, l_tw, l_q1, l_q2, l_d1n(-1:1)
+    real(C_DOUBLE) :: l_alfa0, l_lam, l_ka, l_tw, l_q1, l_q2, l_d1n(-1:1)
     logical :: l_last, l_flux, l_axl, mean, pend
     l_nl = nl; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1; l_last = py_last
-    l_alfa0 = alfa0; l_lam = lambda; l_ka = th_kappa; l_qw = th_qw; l_tw = th_tw; l_flux = th_flux
+    l_alfa0 = alfa0; l_lam = lambda; l_ka = th_kappa; l_tw = th_tw; l_flux = th_flux
     l_axl = axis_limit; l_q1 = axq(1); l_q2 = axq(2); l_d1n = d1nl
     !$omp target teams distribute parallel do default(none) &
-    !$omp shared(TL, TG, lix, lm, ln0, odr, b_dr, iy0, dc, pder, y, rinv, prhs, l_nl, l_lo, l_hi, l_ny, l_top, &
-    !$omp        l_last, l_alfa0, l_lam, l_ka, l_qw, l_tw, l_flux, l_axl, l_q1, l_q2, l_d1n) &
+    !$omp shared(TL, TG, lix, lm, ln0, odr, b_dr, iy0, dc, pder, y, rinv, prhs, qwm, l_nl, l_lo, l_hi, l_ny, l_top, &
+    !$omp        l_last, l_alfa0, l_lam, l_ka, l_tw, l_flux, l_axl, l_q1, l_q2, l_d1n) &
     !$omp private(l, q, ib, ix, m, n0, iy, j, f, g1, g2, gi, ff, a, b, c, l1, l2, li, piv, d0, drd, r, ri, &
     !$omp         lapl, cj, alpha, rm, e, fw, ca, mean, pend)
     do l = 1, l_nl
@@ -238,7 +247,7 @@ contains
             ! eliminated through this row
             e = l_d1n(0) - l_d1n(-1)*b/a
             fw = l_d1n(1) - l_d1n(-1)*c/a
-            ff = merge(l_qw, 0.0d0, mean) - l_d1n(-1)*f/a
+            ff = merge(qwm(m), (0.0d0, 0.0d0), ix == 0) - l_d1n(-1)*f/a
             l1 = e/fw; g1 = ff/fw
             TL(q, l_top, ib) = l1; TG(q, l_top, ib) = g1
             pend = .false.

@@ -133,6 +133,8 @@ contains
       if (pipe_scalar) write (*, '(A,G0.6,A,G0.6,A,A,A,G0.6)') 'Pr=', ni/th_kappa, char(9)//'ri=', th_ri, &
         char(9)//'tbc=', merge('flux       ', 'temperature', th_flux), char(9)//merge('qw=', 'tw=', th_flux), &
         merge(th_qw, th_tw, th_flux)
+      if (pipe_scalar .and. th_flux .and. th_qshape == QSHAPE_HALFSINE) &
+        write (*, '(A)') 'qshape=halfsine (wall flux qw pi sin(phi) on 0 < phi < pi)'
       open (newunit=runtime_unit, file='Runtime.dat', status='replace', action='write')
       runtime_open = .true.
     end if

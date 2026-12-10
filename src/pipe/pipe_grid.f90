@@ -69,8 +69,33 @@ module pipe_grid
   !     the wall flux balances (T = theta + th_gamma x, a pipe heated along x);
   !   tbc=temperature:     theta = th_tw at the wall (mean mode) and a uniform
   !     source, set after each solve so that the volume mean of theta stays th_tb.
+  !   th_qshape (tbc=flux, deck key qshape): the azimuthal shape of the wall
+  !     flux, th_qw times
+  !       QSHAPE_UNIFORM   1;
+  !       QSHAPE_HALFSINE  pi sin(phi) on 0 < phi < pi, 0 on the other half
+  !                        (nekRS nrs_cht_pipe bccode 2), azimuthal mean 1:
+  !         1 + pi/2 sin(phi) - 2 sum_{k = 2, 4, ...} cos(k phi)/(k^2 - 1),
+  !       so the sink (mean flux) is that of the uniform case.
   logical, save :: pipe_scalar = .false., th_flux = .true.
   real(C_DOUBLE), save :: th_kappa = 0.0d0, th_ri = 0.0d0, th_gamma = 0.0d0
   real(C_DOUBLE), save :: th_qw = 0.0d0, th_tw = 0.0d0, th_tb = 0.0d0
+  integer, parameter :: QSHAPE_UNIFORM = 0, QSHAPE_HALFSINE = 2
+  integer, save :: th_qshape = QSHAPE_UNIFORM
+
+contains
+
+  ! The coefficient of exp(i m phi) of the wall-flux shape (th_qshape).
+  pure function pipe_qshape_coef(m) result(c)
+    integer, intent(in) :: m
+    complex(C_DOUBLE_COMPLEX) :: c
+    real(C_DOUBLE), parameter :: pi = acos(-1.0d0)
+    c = merge((1.0d0, 0.0d0), (0.0d0, 0.0d0), m == 0)
+    if (th_qshape /= QSHAPE_HALFSINE .or. m == 0) return
+    if (abs(m) == 1) then
+      c = dcmplx(0.0d0, -sign(1, m)*pi/4)     ! pi/2 sin(phi) = pi/2 (e^{i phi} - e^{-i phi})/(2i)
+    else if (mod(m, 2) == 0) then
+      c = dcmplx(-1.0d0/(real(m, C_DOUBLE)**2 - 1), 0.0d0)
+    end if
+  end function pipe_qshape_coef
 
 end module pipe_grid
