@@ -93,6 +93,9 @@ module ${CV_MODULE}$
   real(C_DOUBLE), save :: convvelo_t_start = 0.0d0
   real(C_DOUBLE), save :: convvelo_dt_compute = -1.0d0
   real(C_DOUBLE), save :: convvelo_dt_write = -1.0d0
+  ! The end of the time window the previous advance_convvelo_runtime covered:
+  ! each call covers (convvelo_check_from, time + deltat/2].
+  real(C_DOUBLE), save :: convvelo_check_from = 0.0d0
   real(C_DOUBLE), save :: convvelo_average_start_time = 0.0d0
   real(C_DOUBLE), save :: convvelo_average_end_time = 0.0d0
   character(len=16), save :: convvelo_output_mode = "full"
@@ -1104,6 +1107,7 @@ contains
     call init_convvelo()
     call reset_convvelo_stats()
     call init_stcorr()
+    convvelo_check_from = time + 0.5d0*deltat
     if (convvelo_dt_write > 0.0d0) then
       convvelo_last_write_index = int(floor((time + 0.5d0*deltat)/convvelo_dt_write), C_INT64_T)
     else
@@ -1171,6 +1175,7 @@ contains
         convvelo_write_pending = .false.
       end if
     end if
+    convvelo_check_from = time + 0.5d0*deltat
   end subroutine advance_convvelo_runtime
 
   subroutine finalize_convvelo_runtime()
@@ -1337,6 +1342,11 @@ contains
  convvelo_field_requested = field_index >= 1 .and. field_index <= size(convvelo_field_map) .and. convvelo_field_map(field_index) > 0
   end function convvelo_field_requested
 
+  ! Whether a multiple of period after t_start lies in the window of this step,
+  ! (convvelo_check_from, time + deltat/2]: the windows of consecutive steps
+  ! join up, so no crossing is lost when deltat grows from one step to the next
+  ! (with t -+ deltat/2 of the current deltat it was, a write in the pipe's
+  ! adaptive runs went missing).  With a fixed deltat the same steps as before.
   logical function crossed_convvelo_interval(period, t_start)
     implicit none
     real(C_DOUBLE), intent(in) :: period, t_start
@@ -1346,7 +1356,7 @@ contains
     if (time + 0.5d0*deltat < t_start) return
 
     crossed_convvelo_interval = floor((time + 0.5d0*deltat - t_start)/period) > &
-                                floor((time - 0.5d0*deltat - t_start)/period)
+                                floor((convvelo_check_from - t_start)/period)
   end function crossed_convvelo_interval
 
 end module ${CV_MODULE}$
