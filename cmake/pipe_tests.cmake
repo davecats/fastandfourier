@@ -53,6 +53,16 @@ add_pipe_steps_test(test_pipe_steps_reuse 1 ${PIPE_TEST_DATA} CHANNEL_PIPE_REUSE
 add_pipe_steps_test(test_pipe_steps_npy3_reuse 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_REUSE=1)
 add_pipe_steps_test(test_pipe_steps_npy4_reuse 4 ${PIPE_TEST_DATA} CHANNEL_NPY=4 CHANNEL_PIPE_REUSE=1)
 add_pipe_steps_test(test_pipe_steps_npy3_list_reuse 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12 CHANNEL_PIPE_REUSE=1)
+# The twisted solve (CHANNEL_PIPE_TWIST=n: the first n y ranks eliminate from
+# the axis up): npy3 uniform with n = 1, the axis closure of iy0 = 7 on the
+# meeting rank, and with n = 2 across two lower ranks; npy4 meeting in the
+# middle; the two-row rank holding the axis below and on the meeting rank.
+add_pipe_steps_test(test_pipe_steps_npy2_twist 2 ${PIPE_TEST_DATA} CHANNEL_NPY=2 CHANNEL_PIPE_TWIST=1)
+add_pipe_steps_test(test_pipe_steps_npy3_twist1 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_TWIST=1)
+add_pipe_steps_test(test_pipe_steps_npy3_twist2 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_TWIST=2)
+add_pipe_steps_test(test_pipe_steps_npy4_twist 4 ${PIPE_TEST_DATA} CHANNEL_NPY=4 CHANNEL_PIPE_TWIST=2)
+add_pipe_steps_test(test_pipe_steps_npy3_list_twist1 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12 CHANNEL_PIPE_TWIST=1)
+add_pipe_steps_test(test_pipe_steps_npy3_list_twist2 3 ${PIPE_TEST_DATA} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12 CHANNEL_PIPE_TWIST=2)
 
 # The x/z split, alone and with the y split, on the second reference case
 # (data_x6: 6 axial modes, so they divide over 2 and 3 ranks; nzd = 24).
@@ -61,6 +71,7 @@ add_pipe_steps_test(test_pipe_steps_x6_npxz2 2 ${PIPE_TEST_DATA_X6} CHANNEL_NPY=
 add_pipe_steps_test(test_pipe_steps_x6_npxz3 3 ${PIPE_TEST_DATA_X6} CHANNEL_NPY=1)
 add_pipe_steps_test(test_pipe_steps_x6_npy2_npxz2 4 ${PIPE_TEST_DATA_X6} CHANNEL_NPY=2)
 add_pipe_steps_test(test_pipe_steps_x6_npy3_npxz2 6 ${PIPE_TEST_DATA_X6} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=fft)
+add_pipe_steps_test(test_pipe_steps_x6_npy3_npxz2_twist 6 ${PIPE_TEST_DATA_X6} CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=fft CHANNEL_PIPE_TWIST=2)
 
 add_pipe_test(test_pipe_setup)
 add_pipe_test(test_pipe_linsolve)
@@ -102,4 +113,5 @@ foreach(tbc flux temperature)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy4 ${tbc} 4 CHANNEL_NPY=4)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3_list ${tbc} 3 CHANNEL_NPY=3 CHANNEL_PIPE_YSPLIT=3,12)
     add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3_reuse ${tbc} 3 CHANNEL_NPY=3 CHANNEL_PIPE_REUSE=1)
+    add_pipe_scalar_test(test_pipe_scalar_${tbc}_npy3_twist ${tbc} 3 CHANNEL_NPY=3 CHANNEL_PIPE_TWIST=2)
 endforeach()
