@@ -4,6 +4,7 @@ program test_pressure_dpdy
   use channel_setup, only: iproc, ierr, ny, nz, nx, ny0, nyN, nx0, nxN, free_memory
   use pressure_output, only: compute_pressure_output, free_pressure_output
   use channel_driver, only: initialize
+  use fft_kinds, only: fk_rtol
   use mpi_f08
   implicit none
 
@@ -16,7 +17,7 @@ program test_pressure_dpdy
   complex(C_DOUBLE_COMPLEX), allocatable :: dpdy_ref(:, :, :)
   real(C_DOUBLE) :: local_max_err_p, global_max_err_p
   real(C_DOUBLE) :: local_max_err_dpdy, global_max_err_dpdy
-  real(C_DOUBLE) :: diff, tol
+  real(C_DOUBLE) :: diff, tol, tol_p, tol_dpdy, scale_p, scale_dpdy
   logical :: local_has_nan_p, global_has_nan_p
   logical :: local_has_nan_dpdy, global_has_nan_dpdy
   integer(C_INT) :: max_ix_p, max_iz_p, max_iy_p
@@ -122,8 +123,14 @@ program test_pressure_dpdy
     if (lbound(dpdy, 1) <= 16 .and. ubound(dpdy, 1) >= 16) write (*, *) dpdy(16, 0, 0), dpdy_ref(16, 0, 0)
   end if
 
+  ! relative to each field's largest modulus in a single build (fft_kinds)
   tol = 1.0e-12_C_DOUBLE
-  if ((.not. global_has_nan_p) .and. (.not. global_has_nan_dpdy) .and. global_max_err_p < tol .and. global_max_err_dpdy < tol) then
+  call MPI_Allreduce(maxval(abs(p_ref)), scale_p, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+  call MPI_Allreduce(maxval(abs(dpdy_ref)), scale_dpdy, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+  tol_p = max(tol, fk_rtol*scale_p)
+  tol_dpdy = max(tol, fk_rtol*scale_dpdy)
+  if (iproc == 0 .and. fk_rtol > 0.0d0) write (*, *) 'Tolerance p, dpdy = ', tol_p, tol_dpdy
+  if ((.not. global_has_nan_p) .and. (.not. global_has_nan_dpdy) .and. global_max_err_p < tol_p .and. global_max_err_dpdy < tol_dpdy) then
     write (*, *) 'Regression test PASSED'
   else
     write (*, *) 'Regression test FAILED'

@@ -14,6 +14,7 @@ program test_pipe_steps
   use pipe_io
   use pipe_driver
   use pipe_test_utils, only: compare_fields, check
+  use fft_kinds, only: fk_rtol
   implicit none
   complex(C_DOUBLE_COMPLEX), allocatable :: Gt(:, :, :, :), Gref(:, :, :, :)
   character(len=4096) :: dir
@@ -54,7 +55,8 @@ program test_pipe_steps
       err = max(err, abs(ours(c, i) - ref(c, i))/max(abs(ref(c, i)), 1.0d-300))
     end do
     if (all(ref(c, :) == 0.0d0)) err = maxval(abs(ours(c, :)))
-    call check('Runtime.dat '//trim(col_name(c)), err, col_tol(c), nfail)
+    ! relative errors: at least to fk_rtol, the accuracy of a single build (fft_kinds)
+    call check('Runtime.dat '//trim(col_name(c)), err, max(col_tol(c), fk_rtol), nfail)
   end do
 
   if (nfail > 0) then
