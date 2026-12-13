@@ -12,6 +12,7 @@ module pipe_test_utils
   use pipe_io
   use pipe_fields
   use mpi_transpose, only: fft_transpose_is_local
+  use fft_kinds, only: fk_rtol
 
   implicit none
   private
@@ -149,7 +150,8 @@ contains
   end subroutine setup_from_reference_deck
 
   ! max |a - b| / max |b| over the entries that exist (iy >= iy0 + shift),
-  ! per velocity component, printed and checked.
+  ! per velocity component, printed and checked; at least to fk_rtol, the
+  ! accuracy of a single build (fft_kinds).
   subroutine compare_fields(what, Gt, Gref, tol, nfail, shift)
     character(len=*), intent(in) :: what
     complex(C_DOUBLE_COMPLEX), intent(in) :: Gt(0:, 0:, -nz:, :), Gref(0:, 0:, -nz:, :)
@@ -171,7 +173,7 @@ contains
           end do
         end do
       end do
-      call check(what//' '//comp(c), dmax/max(rmax, tiny(1.0d0)), tol, nfail)
+      call check(what//' '//comp(c), dmax/max(rmax, tiny(1.0d0)), max(tol, fk_rtol), nfail)
     end do
   end subroutine compare_fields
 

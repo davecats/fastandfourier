@@ -57,14 +57,8 @@ program test_convvelo_runtime
   end if
 
   call read_convvelo_header(trim(generated_file), average_start_time, average_end_time, average_count)
-  if (abs(average_start_time - expected_start_time) >= header_tol) then
-    write (*, '(A,ES20.12,A,ES20.12)') "convvelo average_start_time mismatch: got ", average_start_time, ", expected ", expected_start_time
-    nfail = nfail + 1
-  end if
-  if (abs(average_end_time - expected_end_time) >= header_tol) then
-   write (*, '(A,ES20.12,A,ES20.12)') "convvelo average_end_time mismatch: got ", average_end_time, ", expected ", expected_end_time
-    nfail = nfail + 1
-  end if
+  call check_header_time("convvelo average_start_time", average_start_time, expected_start_time, header_tol, nfail)
+  call check_header_time("convvelo average_end_time", average_end_time, expected_end_time, header_tol, nfail)
   if (average_count /= 3_C_INT64_T) then
     write (*, '(A,I0,A,I0)') "convvelo average_count mismatch: got ", average_count, ", expected ", 3_C_INT64_T
     nfail = nfail + 1

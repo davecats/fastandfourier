@@ -1,6 +1,7 @@
 PROGRAM regression_test
   USE channel_setup
   USE channel_driver
+  USE fft_kinds, ONLY: fk_rtol
   IMPLICIT NONE
 
   CHARACTER(len=256) :: config_file, restart_in, restart_expected
@@ -31,7 +32,8 @@ PROGRAM regression_test
 
   ! Compare fields (L2 norm of difference)
   diffnorm = SQRT(SUM(ABS(V - V_expected)**2))
-  tol = 1.0e-12_C_DOUBLE
+  ! relative to the norm of the reference in a single build (fft_kinds)
+  tol = MAX(1.0e-12_C_DOUBLE, fk_rtol*SQRT(SUM(ABS(V_expected)**2)))
 
   IF (diffnorm < tol) THEN
     WRITE (*, *) "Regression test PASSED, diffnorm = ", diffnorm

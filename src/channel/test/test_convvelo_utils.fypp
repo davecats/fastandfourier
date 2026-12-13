@@ -5,6 +5,7 @@ module test_convvelo_utils
   use, intrinsic :: ieee_arithmetic
   use channel_setup, only: iproc, ierr, ny, nz, nx, nPhi, ny0, nyN, nx0, nxN, V, read_restart_file
   use convvelo_io, only: convvelo_file_header_bytes
+  use fft_kinds, only: fk_rtol
   use mpi_f08
   implicit none
 
@@ -34,6 +35,7 @@ module test_convvelo_utils
   integer(C_INT), parameter :: n_convvelo_profile_header_slots = 3
 
   public :: compare_field_to_reference
+  public :: check_header_time
   public :: compare_profile_to_reference
   public :: read_full_field
   public :: read_full_profile
@@ -66,6 +68,20 @@ contains
 
     if (global_nfail /= 0) call MPI_ABORT(MPI_COMM_WORLD, 1, ierr)
   end subroutine finish_convvelo_test
+
+  ! One averaging-window time from a convvelo header against its expected value
+  ! (relative to the time itself in a single build: see fft_kinds).
+  subroutine check_header_time(name, got, expected, tol_local, nfail_local)
+    implicit none
+    character(len=*), intent(in) :: name
+    real(C_DOUBLE), intent(in) :: got, expected, tol_local
+    integer(C_INT), intent(inout) :: nfail_local
+
+    if (abs(got - expected) >= max(tol_local, fk_rtol*abs(expected))) then
+      write (*, '(A,A,ES20.12,A,ES20.12)') trim(name), " mismatch: got ", got, ", expected ", expected
+      nfail_local = nfail_local + 1
+    end if
+  end subroutine check_header_time
 
   subroutine compute_reference_mean_profiles(mean_profiles)
     implicit none
@@ -157,13 +173,14 @@ contains
     real(C_DOUBLE), intent(in) :: tol_local
     integer(C_INT), intent(inout) :: nfail_local
 
-    real(C_DOUBLE) :: local_max_err, global_max_err, diff
+    real(C_DOUBLE) :: local_max_err, global_max_err, diff, local_scale, global_scale, tol_eff
     logical :: local_has_nan, global_has_nan
     integer(C_INT) :: iy, iz, ix
     integer(C_INT) :: worst_iy, worst_iz, worst_ix
     complex(C_DOUBLE_COMPLEX) :: worst_computed, worst_reference
 
     local_max_err = 0.0d0
+    local_scale = maxval(abs(reference))
     local_has_nan = .false.
     worst_iy = ny0 - 2
     worst_iz = -nz
@@ -190,10 +207,14 @@ contains
 
     call MPI_Allreduce(local_max_err, global_max_err, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
     call MPI_Allreduce(local_has_nan, global_has_nan, 1, MPI_LOGICAL, MPI_LOR, MPI_COMM_WORLD, ierr)
+    call MPI_Allreduce(local_scale, global_scale, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+    ! relative to the field's largest modulus in a single build (fft_kinds)
+    tol_eff = max(tol_local, fk_rtol*global_scale)
 
-    if (iproc == 0) write (*, '(A,": max_err=",ES12.4,", has_nan=",L1)') trim(name), global_max_err, global_has_nan
+    if (iproc == 0) write (*, '(A,": max_err=",ES12.4,", tol=",ES12.4,", has_nan=",L1)') &
+      trim(name), global_max_err, tol_eff, global_has_nan
 
-    if (global_has_nan .or. global_max_err >= tol_local) then
+    if (global_has_nan .or. global_max_err >= tol_eff) then
       nfail_local = nfail_local + 1
       if (abs(local_max_err - global_max_err) < 1.0d-15) then
         write (*, '(A,": worst rank/iy/iz/ix = ",4(I0,1X))') trim(name), iproc, worst_iy, worst_iz, worst_ix
