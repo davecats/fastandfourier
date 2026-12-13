@@ -409,6 +409,31 @@ estimator is band limited: for a mode travelling at `c`, the difference returns
 where `kx*c*deltat` exceeds `pi/2`, which cannot be corrected. `post_convvelo`
 refuses `direct = true`: saved fields are `dt_field` apart, not one timestep.
 
+### Space-time correlation on chosen planes
+
+Inside `[convvelo]`, `stcorr_planes` switches on the space-time correlation of
+the fluctuations at zero spanwise separation (Quadrio & Luchini, Phys. Fluids
+15, 2219, 2003), on the listed global `iy` rows (walls `0`/`ny` allowed):
+
+```ini
+stcorr_planes = 0 1 7 16 40 80 120 144 153 159 160
+stcorr_dt = 0.04        # sampling interval (time units), required
+stcorr_lags = 128       # lags 0 .. stcorr_lags-1, in steps of stcorr_dt (default 128)
+stcorr_t_start = 100.0  # optional, defaults to t_start
+```
+
+Every `stcorr_dt` the planes of every component are copied into a device ring
+buffer of `stcorr_lags` samples, and the new sample is correlated with each of
+them: `S(kx, lag) = sum_kz <conj(f(kx,kz,t)) f(kx,kz,t+lag)>`, the plane mean
+excluded. The windows follow `dt_write`; each `convvelo.<i>.bin` gets a
+`stcorr.<i>.bin` beside it. The true mean lag of each bin is stored, so an
+adaptive `deltat` is fine; with a fixed `deltat` (`cflmax = 0`) that divides
+`stcorr_dt` the lags are exact. `postpro/stcorr.py` reads the files, rebuilds
+`R(xi, tau)` and finds the convection velocity `xi_max/tau` by Newton
+iteration. The feature only reads `V`: enabling it leaves the solution
+byte-identical. Device memory is `16 * (nx+1)*(2nz+1) * planes * (3+nPhi) *
+stcorr_lags` bytes, spread over the ranks that own the planes.
+
 ## Runtime Environment
 
 Common controls:

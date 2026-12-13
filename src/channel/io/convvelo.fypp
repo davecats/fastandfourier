@@ -4,7 +4,7 @@
 module convvelo
 
   use, intrinsic :: iso_c_binding
-  use config, only: ini_config, has_section, get_string, get_real, get_logical
+  use config, only: ini_config, has_section, get_string, get_real, get_logical, get_integer
   use channel_setup, only: V, nPhi, nz, ny, nxd, izd, factor, &
                      apply_dy, apply_d2y, has_terminal, &
                      time, deltat, overlapping
@@ -21,6 +21,10 @@ module convvelo
   use byte_workspace, only: workspace_request, workspace_release, workspace_align_offset, &
                             workspace_layout, layout_begin, layout_bytes, layout_real_3d
   use env_options, only: lowercase
+  use ff_state, only: ni
+  use convvelo_stcorr, only: configure_stcorr, get_stcorr_memory_estimate, init_stcorr, free_stcorr, &
+                             advance_stcorr, write_stcorr_file, reset_stcorr, stcorr_has_pending_output, &
+                             stcorr_enabled
 
   implicit none
 
@@ -125,6 +129,9 @@ contains
     type(ini_config), intent(in) :: cfg
     logical :: found
     character(len=16) :: convvelo_mode
+    character(len=256) :: stcorr_planes
+    integer(C_INT) :: stcorr_lags
+    real(C_DOUBLE) :: stcorr_dt, stcorr_t_start
 
     convvelo_enabled = .false.
     convvelo_write_full_fields = .true.
@@ -173,12 +180,24 @@ contains
     ! The memory estimate runs before init_convvelo, and needs the field counts.
     call init_convvelo_field_layout()
 
+    ! Space-time correlation on chosen planes (convvelo_stcorr).  Off unless
+    ! stcorr_planes is given; it then needs stcorr_dt.
+    stcorr_planes = ""
+    stcorr_lags = 128_C_INT
+    stcorr_dt = -1.0d0
+    stcorr_t_start = convvelo_t_start
+    call get_string(cfg, "convvelo", "stcorr_planes", stcorr_planes, found)
+    call get_integer(cfg, "convvelo", "stcorr_lags", stcorr_lags, found)
+    call get_real(cfg, "convvelo", "stcorr_dt", stcorr_dt, found)
+    call get_real(cfg, "convvelo", "stcorr_t_start", stcorr_t_start, found)
+    call configure_stcorr(stcorr_planes, stcorr_lags, stcorr_dt, stcorr_t_start, ni)
+
   end subroutine configure_convvelo
 
   subroutine get_convvelo_memory_estimate(n_floats)
     implicit none
     integer(C_INT64_T), intent(out) :: n_floats
-    integer(C_INT64_T) :: local_y, spectral_planes, component_planes, n_fields
+    integer(C_INT64_T) :: local_y, spectral_planes, component_planes, n_fields, stcorr_floats
 
     if (.not. convvelo_enabled) then
       n_floats = 0_C_INT64_T
@@ -201,6 +220,8 @@ contains
       n_floats = n_floats + spectral_planes*int(3 + nPhi, C_INT64_T)
       n_floats = n_floats + 4_C_INT64_T*spectral_planes*int(3 + nPhi, C_INT64_T)
     end if
+    call get_stcorr_memory_estimate(stcorr_floats)
+    n_floats = n_floats + stcorr_floats
   end subroutine get_convvelo_memory_estimate
 
   subroutine get_convvelo_workspace_estimate(nbytes)
@@ -946,6 +967,7 @@ contains
       deallocate (convvelo_direct, convvelo_prev1, convvelo_prev2)
     end if
     if (allocated(convvelo_energy_rate)) deallocate (convvelo_energy_rate)
+    call free_stcorr()
     if (allocated(convvelo_velocity_field_ids)) deallocate (convvelo_velocity_field_ids)
     if (allocated(convvelo_scalar_field_ids)) deallocate (convvelo_scalar_field_ids)
     if (allocated(convvelo_field_map)) deallocate (convvelo_field_map)
@@ -972,6 +994,7 @@ contains
 
     convvelo_has_pending_output = convvelo_initialized .and. convvelo_dirty .and. &
                                   (n_mean_samples > 0_C_INT64_T .or. any(n_field_samples > 0_C_INT64_T))
+    convvelo_has_pending_output = convvelo_has_pending_output .or. stcorr_has_pending_output()
   end function convvelo_has_pending_output
 
   subroutine init_convvelo_runtime()
@@ -981,6 +1004,7 @@ contains
 
     call init_convvelo()
     call reset_convvelo_stats()
+    call init_stcorr()
     if (convvelo_dt_write > 0.0d0) then
       convvelo_last_write_index = int(floor((time + 0.5d0*deltat)/convvelo_dt_write), C_INT64_T)
     else
@@ -998,6 +1022,9 @@ contains
     if (.not. convvelo_enabled) return
 
     trigger = crossed_convvelo_interval(convvelo_dt_compute, convvelo_t_start)
+
+    ! Independent of the triplets: its own interval, its own ring of samples.
+    call advance_stcorr(time, deltat)
 
     if (convvelo_direct_enabled) then
       ! One trigger becomes a three-step burst.  The trigger step is taken as
@@ -1076,6 +1103,11 @@ contains
     if (has_terminal) write (*, *) "Writing "//trim(snapshot_filename)//" at time ", time
     call write_convvelo_raw_stats(snapshot_filename)
     call reset_convvelo_stats()
+    ! The correlation shares the window and its index: stcorr.<i>.bin.
+    if (stcorr_enabled) then
+      call write_stcorr_file("stcorr."//trim(index_string)//".bin")
+      call reset_stcorr()
+    end if
   end subroutine write_convvelo_runtime_snapshot
 
   ! Brings the statistics back from the device and hands them to convvelo_io,
