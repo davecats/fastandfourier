@@ -82,6 +82,10 @@ The channel's `[convvelo]` statistics (the same field catalogue, accumulators an
 | `convvelo_dt_write` | write `convvelo.<i>.bin` and restart the averages every this much time (default: once, at the end) |
 | `convvelo_output_mode` | `full` (default), `minimal` or `none` |
 | `convvelo_direct` | `true`: also the direct dt estimator fields |
+| `convvelo_stcorr_planes` | rows iy (0 = axis .. ny = wall), comma separated, e.g. `40,36,30`: the space-time correlation S(kx, lag) on these radii, written as `stcorr.<i>.bin` with each `convvelo.<i>.bin` (the channel's `stcorr_planes`; the sum over kz is the sum over the azimuthal modes m, i.e. zero azimuthal separation); `postpro/stcorr.py` reads it |
+| `convvelo_stcorr_dt` | its sampling interval (required with the planes) |
+| `convvelo_stcorr_lags` | lags 0 .. n-1 in steps of `convvelo_stcorr_dt` (default 128) |
+| `convvelo_stcorr_t_start` | first sample (default: `convvelo_t_start`) |
 
 The fields are the time-averaged conj(a) b per (r, m, ix) with y read as r: `v_cross_dpdy` is
 conj(v) dp/dr, `*_dy*` are radial derivatives (explicit five-point stencils on the stretched grid,
@@ -122,6 +126,7 @@ one node (3.3x).
 | `compare_elkhoury.py stats.txt 180_Re_1.dat [plot.png]` | against El Khoury et al. (2013) data |
 | `check_scalar_laminar.py run_dir` | the mean U, theta of a laminar steady run against the 1-D solve |
 | `check_convvelo.py run_dir` | one convvelo sample against the field file of its time |
+| `check_stcorr.py run_dir` | the stcorr lags 0 and 1 against the field files of the sample times |
 | `compare_fieldfiles.py a.dat b.dat [tol]` | largest relative difference of two field files |
 | `pipecheck.py diff\|energy\|bessel\|besselcheck` | field differences, energy, exact Bessel-profile decay test |
 | `fieldspec.py`, `fieldgrowth.py` | energy per (radius, ix, \|m\|); growing modes between fields |

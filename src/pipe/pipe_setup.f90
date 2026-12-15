@@ -38,6 +38,11 @@ module pipe_setup
     real(C_DOUBLE) :: cv_dt_compute = -1.0d0, cv_t_start = -huge(1.0d0), cv_dt_write = -1.0d0
     character(len=:), allocatable :: cv_mode
     logical :: cv_direct = .false.
+    ! the space-time correlation on chosen planes (convvelo_stcorr): rows as a
+    ! comma separated list, on when given
+    character(len=:), allocatable :: cv_stcorr_planes
+    integer(C_INT) :: cv_stcorr_lags = 128
+    real(C_DOUBLE) :: cv_stcorr_dt = -1.0d0, cv_stcorr_t_start = -huge(1.0d0)
   end type pipe_deck
 
 contains
@@ -205,6 +210,10 @@ contains
       if (.not. f) deck%cv_mode = 'full'
       s = deck_value(text, 'convvelo_direct', f)
       deck%cv_direct = f .and. (s == 'yes' .or. s == 'YES' .or. s == 'true' .or. s == 'TRUE' .or. s == 'T')
+      deck%cv_stcorr_planes = deck_value(text, 'convvelo_stcorr_planes', f)
+      s = deck_value(text, 'convvelo_stcorr_lags', f); if (f) read (s, *) deck%cv_stcorr_lags
+      s = deck_value(text, 'convvelo_stcorr_dt', f); if (f) read (s, *) deck%cv_stcorr_dt
+      s = deck_value(text, 'convvelo_stcorr_t_start', f); if (f) read (s, *) deck%cv_stcorr_t_start
     end block v_convvelo
 
   contains

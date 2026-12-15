@@ -135,3 +135,12 @@ file(MAKE_DIRECTORY ${_cv_dir})
 add_test(NAME test_pipe_convvelo WORKING_DIRECTORY ${_cv_dir}
          COMMAND sh -c "rm -f convvelo.* vfield* sfield* && cp ${CMAKE_SOURCE_DIR}/tests/pipe/convvelo/cyl.in . && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/initfield.py cyl.in init.dat --amp 0.1 --seed 1 && ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 $<TARGET_FILE:ff> pipe && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/check_convvelo.py .")
 set_tests_properties(test_pipe_convvelo PROPERTIES PROCESSORS 1)
+
+# The space-time correlation (convvelo_stcorr) in the pipe: samples at t = 0.2
+# and 0.4, the times of vfield1/2 and sfield1/2; tools/pipe/check_stcorr.py
+# recomputes S(kx, lag) at lags 0 and 1 from the field files.
+set(_st_dir ${CMAKE_CURRENT_BINARY_DIR}/test_pipe_stcorr.run)
+file(MAKE_DIRECTORY ${_st_dir})
+add_test(NAME test_pipe_stcorr WORKING_DIRECTORY ${_st_dir}
+         COMMAND sh -c "rm -f convvelo.* stcorr.* vfield* sfield* && cp ${CMAKE_SOURCE_DIR}/tests/pipe/stcorr/cyl.in . && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/initfield.py cyl.in init.dat --amp 0.1 --seed 1 && ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 $<TARGET_FILE:ff> pipe && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/check_stcorr.py .")
+set_tests_properties(test_pipe_stcorr PROPERTIES PROCESSORS 1)

@@ -34,6 +34,7 @@ module pipe_driver
   use pipe_flowrate
   use pipe_tsolve
   use pipe_rhs
+  use convvelo_stcorr, only: configure_stcorr
   use pipe_convvelo_ops, only: pipe_cv_init, pipe_cv_free
   use pipe_convvelo, only: configure_convvelo_values, init_convvelo_runtime, advance_convvelo_runtime, &
                            finalize_convvelo_runtime, convvelo_enabled
@@ -119,6 +120,10 @@ contains
                                    merge(time, deck%cv_t_start, deck%cv_t_start == -huge(1.0d0)), &
                                    deck%cv_dt_compute, deck%cv_dt_write)
     if (convvelo_enabled) then
+      ! the space-time correlation (off without convvelo_stcorr_planes); t_start defaults to convvelo's
+      call configure_stcorr(deck%cv_stcorr_planes, deck%cv_stcorr_lags, deck%cv_stcorr_dt, &
+                            merge(merge(time, deck%cv_t_start, deck%cv_t_start == -huge(1.0d0)), &
+                                  deck%cv_stcorr_t_start, deck%cv_stcorr_t_start == -huge(1.0d0)), ni)
       call pipe_cv_init()
       call init_convvelo_runtime()
     end if
