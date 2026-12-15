@@ -144,3 +144,11 @@ file(MAKE_DIRECTORY ${_st_dir})
 add_test(NAME test_pipe_stcorr WORKING_DIRECTORY ${_st_dir}
          COMMAND sh -c "rm -f convvelo.* stcorr.* vfield* sfield* && cp ${CMAKE_SOURCE_DIR}/tests/pipe/stcorr/cyl.in . && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/initfield.py cyl.in init.dat --amp 0.1 --seed 1 && ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 $<TARGET_FILE:ff> pipe && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/check_stcorr.py .")
 set_tests_properties(test_pipe_stcorr PROPERTIES PROCESSORS 1)
+# The same without the scalar (nPhi = 0): the layout file must list only the
+# velocity profiles and fields that are written; tools/pipe/convvelo_profiles.py
+# must read the run.
+set(_cvn_dir ${CMAKE_CURRENT_BINARY_DIR}/test_pipe_convvelo_noscalar.run)
+file(MAKE_DIRECTORY ${_cvn_dir})
+add_test(NAME test_pipe_convvelo_noscalar WORKING_DIRECTORY ${_cvn_dir}
+         COMMAND sh -c "rm -f convvelo.* vfield* sfield* && cp ${CMAKE_SOURCE_DIR}/tests/pipe/convvelo_noscalar/cyl.in . && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/initfield.py cyl.in init.dat --amp 0.1 --seed 1 && ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 $<TARGET_FILE:ff> pipe && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/check_convvelo.py . && ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/pipe/convvelo_profiles.py . profiles.npz")
+set_tests_properties(test_pipe_convvelo_noscalar PROPERTIES PROCESSORS 1)

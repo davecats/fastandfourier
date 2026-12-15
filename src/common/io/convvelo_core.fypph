@@ -1113,9 +1113,17 @@ contains
     else
       convvelo_last_write_index = -1_C_INT64_T
     end if
-    call write_convvelo_layout_file(convvelo_runtime_filename, convvelo_profile_field_names, &
-                                    velocity_field_names(convvelo_velocity_field_ids), &
-                                    scalar_field_names(convvelo_scalar_field_ids))
+    ! The raw file holds 3 + nPhi mean profiles and nPhi blocks of scalar fields: without a scalar,
+    ! list neither mean_t nor any scalar field.
+    if (nPhi > 0) then
+      call write_convvelo_layout_file(convvelo_runtime_filename, convvelo_profile_field_names, &
+                                      velocity_field_names(convvelo_velocity_field_ids), &
+                                      scalar_field_names(convvelo_scalar_field_ids))
+    else
+      call write_convvelo_layout_file(convvelo_runtime_filename, convvelo_profile_field_names(1:3), &
+                                      velocity_field_names(convvelo_velocity_field_ids), &
+                                      scalar_field_names(convvelo_scalar_field_ids(1:0)))
+    end if
   end subroutine init_convvelo_runtime
 
   subroutine advance_convvelo_runtime()
