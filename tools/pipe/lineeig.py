@@ -13,9 +13,14 @@ A x = s B x, finite ones only (|beta| > 1e-10 |alpha|).  Prints the largest
 real parts.  --scan: the largest growth rate over all (ix, m) of the grid.
 """
 import argparse
+import os
+import sys
 
 import numpy as np
 import scipy.linalg as sl
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pipestats import axis_closure  # noqa: E402
 
 NV = 4
 P, U, V, W = 0, 1, 2, 3
@@ -48,18 +53,7 @@ def derivs(y, ny, nz, iy0):
         pder[iy, 0], pder[iy, 1], pder[iy, 2] = d0, d1, np.linalg.solve(M, tt)
     M = np.array([[(y[ny - 2 + j] - y[ny])**(2 - i) for j in range(3)] for i in range(3)])
     d1n = np.linalg.solve(M, [0, 1, 0])
-    dc4 = np.zeros((nz + 1, 2, 3))
-    for k in (0, 1):
-        for iz in range(k, nz + 1):
-            M = np.zeros((3, 3)); M[0] = [1, 0, 0]
-            for i in range(2):
-                for j in range(3):
-                    M[1 + i, j] = y[j + iy0[iz]]**(iz - k + 2 * i)
-            dc4[iz, k] = np.linalg.solve(M, [1, 0, 0])
-    if nz >= 2:
-        dc4[0, 1] = dc4[2, 1]
-    dc = np.zeros((nz + 1, 4, 3))
-    dc[:, 0] = dc4[:, 0]; dc[:, 1] = dc4[:, 0]; dc[:, 2] = dc4[:, 1]; dc[:, 3] = dc4[:, 1]
+    dc = axis_closure(y, iy0, nz)
     return pder, d1n, dc
 
 

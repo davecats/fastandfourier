@@ -39,24 +39,52 @@ def read_field(path):
     return d, nx, ny, nz, y, iy0, data
 
 
-def field_moments(path):
+def axis_closure(y, iy0, nz):
+    """dc(|m|, eq, j) of the code's axis closure sum_j dc f(iy0(m) + j) = 0, j = 0..2,
+    eq = 0..3 = p, u, v, w (pipe_setup.f90): f ~ r^|m| (r^0, r^2) for p and u,
+    r^(|m|-1) (r^0, r^2) for v and w, |m| = 0 taken like |m| = 2."""
+    dc4 = np.zeros((nz + 1, 2, 3))
+    for k in (0, 1):
+        for iz in range(k, nz + 1):
+            M = np.zeros((3, 3)); M[0] = [1, 0, 0]
+            for i in range(2):
+                for j in range(3):
+                    M[1 + i, j] = y[j + iy0[iz]]**(iz - k + 2 * i)
+            dc4[iz, k] = np.linalg.solve(M, [1, 0, 0])
+    if nz >= 2:
+        dc4[0, 1] = dc4[2, 1]
+    dc = np.zeros((nz + 1, 4, 3))
+    dc[:, 0] = dc4[:, 0]; dc[:, 1] = dc4[:, 0]; dc[:, 2] = dc4[:, 1]; dc[:, 3] = dc4[:, 1]
+    return dc
+
+
+def read_velocity(path):
+    """A vfield as V[iy, ix, m + nz, c] (c = u, v, w; rows 0..ny).  The file has
+    no axis row; row 0 of the modes that reach the axis (iy0 = 0) is rebuilt
+    from the axis closure, as the code's restart reader does
+    (pipe_axis_rows): f(0) = -(dc(|m|, c, 1) f(1) + dc(|m|, c, 2) f(2))."""
     d, nx, ny, nz, y, iy0, data = read_field(path)
-    m = np.abs(np.arange(-nz, nz + 1))
-    U = np.zeros(ny + 1)
-    C = np.zeros((ny + 1, 3, 3), complex)
+    ms = np.arange(-nz, nz + 1)
+    V = np.zeros((ny + 1, nx + 1, 2 * nz + 1, 3), complex)
     p = 0
     for iy in range(1, ny + 1):
-        keep = iy >= iy0[m]
+        keep = iy >= iy0[np.abs(ms)]
         nm = int(keep.sum())
-        blk = data[p:p + 3 * nm * (nx + 1)].reshape(nx + 1, nm, 3)
+        V[iy][:, keep, :] = data[p:p + 3 * nm * (nx + 1)].reshape(nx + 1, nm, 3)
         p += 3 * nm * (nx + 1)
-        mm = np.arange(-nz, nz + 1)[keep]
-        zero = np.flatnonzero(mm == 0)[0]
-        U[iy] = blk[0, zero, 0].real
-        w = np.full((nx + 1, nm), 2.0)
-        w[0, :] = 1.0
-        w[0, zero] = 0.0
-        C[iy] = np.einsum('xm,xmi,xmj->ij', w, blk, blk.conj())
+    dc = axis_closure(y, iy0, nz)[np.abs(ms), 1:]                   # (m, c, j)
+    ax = iy0[np.abs(ms)] == 0
+    V[0][:, ax, :] = -(dc[ax, :, 1][None] * V[1][:, ax, :] + dc[ax, :, 2][None] * V[2][:, ax, :])
+    return d, nx, ny, nz, y, iy0, V
+
+
+def field_moments(path):
+    d, nx, ny, nz, y, iy0, V = read_velocity(path)
+    U = V[:, 0, nz, 0].real.copy()
+    w = np.full((nx + 1, 2 * nz + 1), 2.0)
+    w[0, :] = 1.0
+    w[0, nz] = 0.0
+    C = np.einsum('xm,yxmi,yxmj->yij', w, V, V.conj())
     return float(d.get('time', 'nan')), y, U, C, float(d['Re'])
 
 
@@ -69,22 +97,17 @@ def scalar_moments(vpath):
     if not os.path.basename(vpath).startswith('v') or not os.path.exists(spath):
         return None
     d, nx, ny, nz, y, iy0, data = read_field(spath)
-    _, _, _, _, _, _, vdata = read_field(vpath)
+    V = read_velocity(vpath)[-1]
     m = np.abs(np.arange(-nz, nz + 1))
     T = np.zeros(ny + 1)
     S = np.zeros((ny + 1, 4))
     p = 0
-    q = 0
     for iy in range(0, ny + 1):
         keep = iy >= iy0[m]
         nm = int(keep.sum())
         th = data[p:p + nm * (nx + 1)].reshape(nx + 1, nm)
         p += nm * (nx + 1)
-        if iy == 0:
-            vel = np.zeros((nx + 1, nm, 3), complex)
-        else:
-            vel = vdata[q:q + 3 * nm * (nx + 1)].reshape(nx + 1, nm, 3)
-            q += 3 * nm * (nx + 1)
+        vel = V[iy][:, keep, :]
         mm = np.arange(-nz, nz + 1)[keep]
         zero = np.flatnonzero(mm == 0)[0]
         T[iy] = th[0, zero].real
@@ -146,7 +169,7 @@ def main():
     # bulk velocity 2 int U r dr (radius 1), trapezoid
     ub = 2 * np.trapezoid(U * y, y) if hasattr(np, 'trapezoid') else 2 * np.trapz(U * y, y)
     print('fields %d  t %.1f .. %.1f  Re_tau %.2f  u_tau %.5f  U_b %.5f  U_c %.5f  U_c/U_b %.4f'
-          % (n, t0, t1, retau, ut, ub, U[0] if U[0] else U[1], (U[0] if U[0] else U[1]) / ub, ))
+          % (n, t0, t1, retau, ut, ub, U[0], U[0] / ub))
     yp = (y[-1] - y) * retau / y[-1]
     rms = np.sqrt(np.maximum(np.real(np.stack([C[:, 0, 0], C[:, 1, 1], C[:, 2, 2]], 1)), 0)) / ut
     head = '# Re_tau %.4f u_tau %.6f U_b %.6f fields %d t %.2f..%.2f' % (retau, ut, ub, n, t0, t1)

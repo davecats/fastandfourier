@@ -21,21 +21,16 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pipestats import read_field  # noqa: E402
+from pipestats import read_field, read_velocity  # noqa: E402
 
 COMP = dict(u=0, v=1, w=2, t=3)
 
 
 def load_fields(rundir, n):
-    d, nx, ny, nz, y, iy0, data = read_field(os.path.join(rundir, 'vfield%d.dat' % n))
+    _, nx, ny, nz, y, iy0, U = read_velocity(os.path.join(rundir, 'vfield%d.dat' % n))
     ms = np.arange(-nz, nz + 1)
     V = np.zeros((ny + 1, nx + 1, 2 * nz + 1, 4), complex)
-    p = 0
-    for iy in range(1, ny + 1):               # vfield: rows 1..ny
-        keep = iy >= iy0[np.abs(ms)]
-        nm = int(keep.sum())
-        V[iy][:, keep, :3] = data[p:p + 3 * nm * (nx + 1)].reshape(nx + 1, nm, 3)
-        p += 3 * nm * (nx + 1)
+    V[..., :3] = U                            # vfield: rows 1..ny, row 0 from the axis closure
     spath = os.path.join(rundir, 'sfield%d.dat' % n)
     if os.path.exists(spath):
         sd = read_field(spath)[-1]
@@ -85,7 +80,7 @@ def main():
     scalar = np.abs(V[..., 3]).max() > 0
     bad = False
 
-    def report(name, code, ref, tol, rows=slice(1, None)):
+    def report(name, code, ref, tol, rows=slice(0, None)):
         nonlocal bad
         e = np.abs(code[rows] - ref[rows]).max() / max(np.abs(ref[rows]).max(), 1e-300)
         ok = e <= tol
