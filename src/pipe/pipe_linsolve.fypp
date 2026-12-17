@@ -5,6 +5,144 @@
 #:set PU = 1
 #:set PV = 2
 #:set PW = 3
+#:def mpi_recv(buf, n0, n1, src, tag)
+#if defined(HAVE_HIP)
+        !$omp target data use_device_addr(${buf}$)
+#endif
+        call MPI_Recv(${buf}$(${n0}$ + 1), ${n1}$ - ${n0}$, MPI_DOUBLE_PRECISION, ${src}$, ${tag}$, MPI_COMM_Y, &
+                      MPI_STATUS_IGNORE, ierr)
+#if defined(HAVE_HIP)
+        !$omp end target data
+#else
+        !$omp target update to(${buf}$(${n0}$ + 1:${n1}$))
+#endif
+#:enddef
+#:def mpi_isend(buf, n0, n1, dst, tag)
+#if !defined(HAVE_HIP)
+        !$omp target update from(${buf}$(${n0}$ + 1:${n1}$))
+#endif
+        nreq = nreq + 1
+#if defined(HAVE_HIP)
+        !$omp target data use_device_addr(${buf}$)
+#endif
+        call MPI_Isend(${buf}$(${n0}$ + 1), ${n1}$ - ${n0}$, MPI_DOUBLE_PRECISION, ${dst}$, ${tag}$, MPI_COMM_Y, &
+                       req(nreq), ierr)
+#if defined(HAVE_HIP)
+        !$omp end target data
+#endif
+#:enddef
+#:def node_coefficients()
+#:for j in [-1, 0, 1]
+#:set oj = NV*j
+              d0 = pder(ia, 0, ${j}$); d1 = pder(ia, 1, ${j}$); drd = pder(ia, 2, ${j}$)
+              r = y(ia + ${j}$); ri = rinv(ia + ${j}$)
+              lapl = drd - d0*(alpha**2*r + rm**2*ri)
+              ! continuity: d0 (alpha r u + m w) - d1 r (i v)
+              nd(${PP}$, ${oj + PU - PP}$) = d0*alpha*r
+              nd(${PP}$, ${oj + PV - PP}$) = -(d1*r)
+              nd(${PP}$, ${oj + PW - PP}$) = d0*rm
+              ! x momentum: d0 r u - lambda (ni lapl u - alpha d0 r p)
+              nd(${PU}$, ${oj + PP - PU}$) = l_lam*(alpha*d0*r)
+              nd(${PU}$, ${oj + PU - PU}$) = d0*r - l_lam*(l_ni*lapl)
+              ! r momentum: d0 r (iv) - lambda (ni [(lapl - d0/r) iv + 2 m d0/r w] - (d1 r - d0) p)
+              nd(${PV}$, ${oj + PP - PV}$) = l_lam*(d1*r - d0)
+              nd(${PV}$, ${oj + PV - PV}$) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
+              nd(${PV}$, ${oj + PW - PV}$) = -(l_lam*(l_ni*(2*rm*d0*ri)))
+              ! theta momentum: d0 r w - lambda (ni [(lapl - d0/r) w + 2 m d0/r iv] - m d0 p)
+              nd(${PW}$, ${oj + PP - PW}$) = l_lam*(rm*d0)
+              nd(${PW}$, ${oj + PV - PW}$) = -(l_lam*(l_ni*(2*rm*d0*ri)))
+              nd(${PW}$, ${oj + PW - PW}$) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
+#:endfor
+            ! CHANNEL_PIPE_AXIS=limit: the axis values of the viscous f/r terms of
+            ! row 1 from f'(0) = q1 f(1) + q2 f(2) (offsets 0 and NV)
+            if (l_axl .and. ia == 1 .and. iy0(m) == 0) then
+              d0 = pder(1, 0, -1)
+              if (abs(m) == 1) then
+                ca = l_lam*l_ni*d0*rm**2
+                nd(${PU}$, 0) = nd(${PU}$, 0) + ca*l_q1
+                nd(${PU}$, ${NV}$) = nd(${PU}$, ${NV}$) + ca*l_q2
+              else if (abs(m) == 0 .or. abs(m) == 2) then
+                ca = l_lam*l_ni*d0*(rm**2 + 1)
+                cx = -(l_lam*l_ni*2*rm*d0)
+#:for e, o in [(PV, PW), (PW, PV)]
+                nd(${e}$, 0) = nd(${e}$, 0) + ca*l_q1
+                nd(${e}$, ${NV}$) = nd(${e}$, ${NV}$) + ca*l_q2
+                nd(${e}$, ${o - e}$) = nd(${e}$, ${o - e}$) + cx*l_q1
+                nd(${e}$, ${NV + o - e}$) = nd(${e}$, ${NV + o - e}$) + cx*l_q2
+#:endfor
+              end if
+            end if
+#:enddef
+#:def mm_lu()
+#:for k in range(NV)
+#:for c in range(NV)
+            Mm(${k}$, ${c}$) = nd(${k}$, ${c - k + NV}$)              ! unknowns of row iy0 + 2
+#:endfor
+#:for c in range(2*NV)
+            t(${k}$, ${c}$) = nd(${k}$, ${c - k - NV}$)               ! unknowns of rows iy0, iy0 + 1
+#:endfor
+            tc(${k}$) = xd(${k}$)
+#:endfor
+            ! LUdecomp of banded_lu
+#:for i in range(NV - 1, 0, -1)
+            piv = 1.0d0/Mm(${i}$, ${i}$); Mm(${i}$, ${i}$) = piv
+#:for j in range(i)
+            Mm(${i}$, ${j}$) = Mm(${i}$, ${j}$)*piv
+#:endfor
+#:for k in range(i)
+            piv = Mm(${k}$, ${i}$)
+#:for j in range(i)
+            Mm(${k}$, ${j}$) = Mm(${k}$, ${j}$) - piv*Mm(${i}$, ${j}$)
+#:endfor
+#:endfor
+#:endfor
+            Mm(0, 0) = 1.0d0/Mm(0, 0)
+#:enddef
+#:def mm_solve()
+#:for c in range(2*NV)
+            t(${NV - 1}$, ${c}$) = t(${NV - 1}$, ${c}$)*Mm(${NV - 1}$, ${NV - 1}$)
+#:for i in range(NV - 2, -1, -1)
+            s = 0.0d0
+#:for j in range(i + 1, NV)
+            s = s + Mm(${i}$, ${j}$)*t(${j}$, ${c}$)
+#:endfor
+            t(${i}$, ${c}$) = (t(${i}$, ${c}$) - s)*Mm(${i}$, ${i}$)
+#:endfor
+#:for i in range(1, NV)
+            s = 0.0d0
+#:for j in range(i)
+            s = s + Mm(${i}$, ${j}$)*t(${j}$, ${c}$)
+#:endfor
+            t(${i}$, ${c}$) = t(${i}$, ${c}$) - s
+#:endfor
+#:endfor
+            tc(${NV - 1}$) = tc(${NV - 1}$)*Mm(${NV - 1}$, ${NV - 1}$)
+#:for i in range(NV - 2, -1, -1)
+            sc = 0.0d0
+#:for j in range(i + 1, NV)
+            sc = sc + Mm(${i}$, ${j}$)*tc(${j}$)
+#:endfor
+            tc(${i}$) = (tc(${i}$) - sc)*Mm(${i}$, ${i}$)
+#:endfor
+#:for i in range(1, NV)
+            sc = 0.0d0
+#:for j in range(i)
+            sc = sc + Mm(${i}$, ${j}$)*tc(${j}$)
+#:endfor
+            tc(${i}$) = tc(${i}$) - sc
+#:endfor
+#:enddef
+#:def closure_rows()
+#:for k in range(NV)
+          dcm = dc(abs(m), ${k}$, 2)
+          nd(${k}$, 0) = dc(abs(m), ${k}$, 0)
+          nd(${k}$, ${NV}$) = dc(abs(m), ${k}$, 1)
+#:for c in range(2*NV)
+          nd(${k}$, ${c - k}$) = nd(${k}$, ${c - k}$) - dcm*t(${k}$, ${c}$)
+#:endfor
+          xd(${k}$) = -dcm*tc(${k}$)
+#:endfor
+#:enddef
 
 ! The implicit solve of one Runge-Kutta substep: per Fourier mode (ix, m), the
 ! coupled system for p, u, i*v, w on the rows iy0(m)..ny, a faithful port of
@@ -76,7 +214,7 @@ module pipe_linsolve
   use pipe_fields, only: prhs
   use mpi_f08
   use mpi_transpose, only: MPI_COMM_Y
-  use env_options, only: env_int
+  use env_options, only: env_int, env_flag
 #if defined(HAVE_HIP)
   use omp_lib, only: omp_target_alloc, omp_target_free, omp_get_default_device
 #endif
@@ -86,7 +224,18 @@ module pipe_linsolve
 
   public :: pipe_linsolve_run, pipe_linsolve_free, NV, BW, PP, PU, PV, PW
   public :: ucorrA, ucorrAbc, ucorr_row0, ucorr_top, ldiv_step1, ldiv_step2
-  public :: pipe_solve_timing_reset, pipe_solve_timing_report
+  public :: pipe_solve_timing_reset, pipe_solve_timing_report, twist_n
+  public :: pipe_keep_pressure, pipe_p
+
+  ! pipe_keep_pressure (set by the statistics): the pressure of each solve into
+  ! pipe_p on the rows of V, on the device; 0 below iy0(m).  The solve's p
+  ! unknown is i p (as its v unknown is i v), and it enters with the implicit
+  ! weight lambda = alpha_k dt while it balances the explicit terms of weight
+  ! (gamma_k + zeta_k) dt = 2 alpha_k dt (RK_B(k) - RK_C(k-1) = 2 RK_A(k) in
+  ! every substep), so p = -i LX(PP)/2 (checked against the mean radial
+  ! momentum balance dP/dr = -(r <vv>)'/r + <ww>/r).
+  logical, save :: pipe_keep_pressure = .false.
+  complex(C_DOUBLE_COMPLEX), allocatable, save :: pipe_p(:, :, :)
 
   integer, parameter :: NV = 4, BW = 2*NV - 1
   integer, parameter :: PP = 0, PU = 1, PV = 2, PW = 3
@@ -105,6 +254,40 @@ module pipe_linsolve
   integer(C_INT), save :: ucorr_row0 = 0, ucorr_top = 0
 
   integer, parameter :: TAG_DOWN = 711, TAG_UP = 712, TAG_GHOST = 713
+  integer, parameter :: TAG_LUF = 714, TAG_LUB = 715, TAG_CLOS = 716, TAG_LGHOST = 717
+
+  ! CHANNEL_PIPE_TWIST=n (0 < n < number of y ranks): the twisted solve.  The
+  ! first n y ranks (from the axis) eliminate from the axis up (LU), while the
+  ! others eliminate from the wall down as without it (UL), so that both
+  ! chains are about half as long.  They meet between rank n - 1 and rank n:
+  ! rank n - 1 (the meeting rank) has, per line, its own last node reduced
+  ! from below (upper halves, unit diagonal) and the first node of rank n
+  ! reduced from above (lower halves, as rank n sends it without the twist);
+  ! the 8 equations in these two nodes' unknowns are solved per line with
+  ! partial pivoting.  The solution of the last node goes up as without the
+  ! twist; on rank n - 1 and below the back substitution runs downwards.
+  ! Messages of the lower ranks (r < n), per batch unless said otherwise:
+  !   r -> r + 1 (r + 1 < n)  TAG_LUF  last node: upper halves, reduced rhs
+  !                                    (b_us, SLOTL per line; b_ur of r + 1)
+  !   r + 1 -> r (r + 1 < n)  TAG_LUB  solution on the first node of r + 1
+  !                                    (b_ds, 2*NV per line; b_dr of r)
+  !   r + 1 -> r (r + 1 <= n) TAG_CLOS once, before the sweeps: for lines whose
+  !                                    axis row is the last row of r, the
+  !                                    right-hand side of the next node, which
+  !                                    the axis closure needs (b_cs, b_cr)
+  !   r -> r + 1 (r + 1 < n)  TAG_LGHOST once, after the sweeps: the solution
+  !                                    on the last node of r, the lower ghost
+  !                                    row of r + 1 (b_us, b_ur)
+  ! The rows below a node reduced from below fill in only within the node
+  ! below (as the rows above the other way round), so one node per message is
+  ! enough here too.  Without pivoting in the sweeps, as dns-pipe; the results
+  ! differ from the untwisted solve by round-off.  CHANNEL_PIPE_REUSE is not
+  ! supported with the twist (it is switched off).
+  integer(C_INT), save :: twist_n = -1
+  logical, save :: tw_low = .false., tw_meet = .false.
+  integer(C_INT), save :: n_cs = 0, n_cr = 0, us_slot = 2*NV
+  integer(C_INT), allocatable, save :: off_cs(:), off_cr(:)
+  real(C_DOUBLE), allocatable, save :: b_cs(:), b_cr(:)
 
   ! CHANNEL_PIPE_SOLVE_TIMING=1: wall time of the solve's parts on this rank
   ! (system_clock: the solve tests run without MPI_Init), per call:
@@ -130,6 +313,8 @@ module pipe_linsolve
   integer(C_INT), save :: nl = 0, ngr = 0, lmean = 0
   integer(C_INT), save :: n_dr = 0, n_ds = 0, n_ur = 0, n_us = 0, n_gs = 0, n_gr = 0
   integer(C_INT), allocatable, save :: lix(:), lm(:), ln0(:), off_dr(:), off_ds(:), off_ur(:), off_gs(:)
+  ! bln0(ib): the lowest first own node of the lines of block ib
+  integer(C_INT), allocatable, save :: bln0(:)
   integer(C_INT), allocatable, save :: gix(:), giz(:)
   ! Batches of lines (ranges of ix, the same on every y rank) for the two
   ! sweeps: a rank passes batch b on while its neighbour works on batch b + 1.
@@ -138,12 +323,28 @@ module pipe_linsolve
   ! on one y rank and 4 otherwise (best of 1, 4, 8 on 4 MI300A).
   integer(C_INT), save :: nbat = 1
   integer(C_INT), allocatable, save :: bat_l(:), bo_dr(:), bo_ds(:), bo_ur(:), bo_us(:)
-  ! LA(q, j, r, ib) and LX(q, r, ib) hold line l = CB*c + q of block c: the
+  ! LA(q, j, r, ib, slot) and LX(q, r, ib) hold line l = CB*c + q of block c: the
   ! lanes of a wavefront are neighbouring words and walk contiguous memory
   ! row by row (with the line alone as fastest index, each row of a thread
   ! was a megabyte from the next and the kernels ran at TLB-miss speed).
   integer, parameter :: CB = 64
-  real(C_DOUBLE), allocatable, save :: LA(:, :, :, :), LABC(:, :, :)
+  real(C_DOUBLE), allocatable, save :: LA(:, :, :, :, :), LABC(:, :, :)
+  ! CHANNEL_PIPE_REUSE=1: the factorisations of the last NSLOT values of lambda
+  ! (the three RK substeps' while deltat is unchanged) are kept, one slot each:
+  ! the lower halves (LA(..., s)), the upper halves with the inverted pivot
+  ! (LU(q, 0:BW, r, ib, s), what the right-hand side's elimination needs), per
+  ! line the LU of the axis closure's 4x4 block (MmS) and the two pivots of the
+  ! wall row (WPS), and the mean mode's band for the flow-rate correction.  A
+  ! call with a kept lambda runs forward_lines (the right-hand side only, the
+  ! same operations on the same stored numbers as factorise_lines, so the
+  ! results are identical) instead of factorise_lines.  Default 0: one slot,
+  ! factorised every call.
+  integer, parameter :: NSLOT_REUSE = 3
+  integer(C_INT), save :: nslot = 1, reuse = -1, cur_slot = 0, use_clock = 0
+  real(C_DOUBLE), save :: slot_lam(0:NSLOT_REUSE - 1) = -1.0d0
+  integer(C_INT), save :: slot_use(0:NSLOT_REUSE - 1) = 0
+  real(C_DOUBLE), allocatable, save :: LU(:, :, :, :, :), MmS(:, :, :, :), WPS(:, :, :)
+  real(C_DOUBLE), allocatable, save :: ucS(:, :, :), ucbcS(:, :, :)
   complex(C_DOUBLE_COMPLEX), allocatable, save :: LX(:, :, :), LXBC(:, :)
   ! The buffers of the two sweeps: under HIP in device memory (omp_target_alloc)
   ! and handed to MPI by device address, as channel's y pipeline does
@@ -161,12 +362,23 @@ contains
 
   subroutine make_layout()
     integer(C_INT) :: ix, iz, l, top, rhi, pos
+    logical :: reuse_on
     if (have_layout) then
       if (lay_lo == py_lo .and. lay_hi == py_hi .and. lay_nx0 == nx0 .and. lay_nxN == nxN .and. &
           lay_nz == nz .and. lay_ny == ny) return
       call free_layout()
     end if
     lay_lo = py_lo; lay_hi = py_hi; lay_nx0 = nx0; lay_nxN = nxN; lay_nz = nz; lay_ny = ny
+    if (twist_n < 0) then
+      if (.not. env_int('CHANNEL_PIPE_TWIST', twist_n)) twist_n = 0
+      if (twist_n < 0 .or. twist_n >= npy_grid) then
+        if (twist_n /= 0 .and. ipy == 0) write (*, '(A)') ' pipe solve: CHANNEL_PIPE_TWIST out of range, ignored'
+        twist_n = 0
+      end if
+    end if
+    tw_low = twist_n > 0 .and. ipy < twist_n
+    tw_meet = tw_low .and. ipy == twist_n - 1
+    if (tw_low .and. py_hi >= ny - 1) error stop 'pipe_linsolve: CHANNEL_PIPE_TWIST puts the wall row on a lower rank'
     top = py_hi + 1
     rhi = NV*top + NV - 1
     nl = 0
@@ -184,24 +396,40 @@ contains
         if (ix == 0 .and. iz == 0) lmean = l
       end do
     end do
+    allocate (bln0(0:(max(1, nl) - 1)/CB))
+    bln0 = huge(1_C_INT)
+    do l = 1, nl
+      bln0((l - 1)/CB) = min(bln0((l - 1)/CB), ln0(l))
+    end do
     off_dr = -1; off_ds = -1; off_ur = -1; off_gs = -1
     n_dr = 0; n_ds = 0; n_ur = 0; n_us = 0; n_gs = 0; n_gr = 0
+    us_slot = 2*NV
     if (.not. py_last) then
       do l = 1, nl
         off_dr(l) = n_dr
-        n_dr = n_dr + SLOTL
-        if (iy0(lm(l)) == py_hi) n_dr = n_dr + SLOT
+        if (tw_low .and. .not. tw_meet) then
+          n_dr = n_dr + 2*NV
+        else
+          n_dr = n_dr + SLOTL
+          if (iy0(lm(l)) == py_hi) n_dr = n_dr + SLOT
+        end if
       end do
-      n_us = 2*NV*nl
+      if (tw_low .and. .not. tw_meet) us_slot = SLOTL
+      n_us = us_slot*nl
     end if
     if (.not. py_first) then
       do l = 1, nl
         if (iy0(lm(l)) > py_lo - 1) cycle
         off_ds(l) = n_ds
-        n_ds = n_ds + SLOTL
-        if (iy0(lm(l)) == py_lo - 1) n_ds = n_ds + SLOT
         off_ur(l) = n_ur
-        n_ur = n_ur + 2*NV
+        if (tw_low) then
+          n_ds = n_ds + 2*NV
+          n_ur = n_ur + SLOTL
+        else
+          n_ds = n_ds + SLOTL
+          if (iy0(lm(l)) == py_lo - 1) n_ds = n_ds + SLOT
+          n_ur = n_ur + 2*NV
+        end if
       end do
       do l = 1, nl
         if (iy0(lm(l)) /= py_lo) cycle
@@ -228,8 +456,44 @@ contains
       end do
     end if
     n_gr = 2*NV*ngr
+    ! the right-hand sides for the axis closures of the twisted solve
+    allocate (off_cs(max(1, nl)), off_cr(max(1, nl)))
+    off_cs = -1; off_cr = -1; n_cs = 0; n_cr = 0
+    if (twist_n > 0 .and. ipy >= 1 .and. ipy <= twist_n) then
+      do l = 1, nl
+        if (iy0(lm(l)) /= py_lo - 1) cycle
+        off_cs(l) = n_cs; n_cs = n_cs + 2*NV
+      end do
+    end if
+    if (tw_low) then
+      do l = 1, nl
+        if (iy0(lm(l)) /= py_hi) cycle
+        off_cr(l) = n_cr; n_cr = n_cr + 2*NV
+      end do
+    end if
+    allocate (b_cs(max(1, n_cs)), b_cr(max(1, n_cr)))
     call make_batches()
-    allocate (LA(CB, -BW:-1, NV*py_lo:rhi, 0:(max(1, nl) - 1)/CB), LX(CB, NV*(py_lo - 1):rhi, 0:(max(1, nl) - 1)/CB))
+    if (reuse < 0) then
+      reuse_on = .false.
+      call env_flag('CHANNEL_PIPE_REUSE', reuse_on)     ! 1/true/yes/on
+      reuse = merge(1, 0, reuse_on)
+      if (twist_n > 0 .and. reuse > 0) then
+        if (ipy == 0) write (*, '(A)') ' pipe solve: CHANNEL_PIPE_REUSE is not supported with CHANNEL_PIPE_TWIST, off'
+        reuse = 0
+      end if
+    end if
+    nslot = merge(NSLOT_REUSE, 1, reuse > 0)
+    slot_lam = -1.0d0; slot_use = 0; use_clock = 0; cur_slot = 0
+    allocate (LA(CB, -BW:-1, NV*py_lo:rhi, 0:(max(1, nl) - 1)/CB, 0:nslot - 1))
+    allocate (LX(CB, NV*(py_lo - 1):rhi, 0:(max(1, nl) - 1)/CB))
+    if (reuse > 0) then
+      allocate (LU(CB, 0:BW, NV*py_lo:rhi, 0:(max(1, nl) - 1)/CB, 0:nslot - 1))
+      allocate (MmS(max(1, nl), 0:NV - 1, 0:NV - 1, 0:nslot - 1), WPS(max(1, nl), 2, 0:nslot - 1))
+      if (ipy == 0) write (*, '(A,F8.2,A)') ' pipe solve: factorisations kept for 3 lambdas, ', &
+        real(size(LA, kind=8) + size(LU, kind=8), C_DOUBLE)*8.0d-9, ' GB on y rank 0'
+    else
+      allocate (LU(1, 0:BW, 1, 0:0, 0:0), MmS(1, 0:NV - 1, 0:NV - 1, 0:0), WPS(1, 2, 0:0))
+    end if
     allocate (LABC(max(1, nl), 0:NV - 1, -BW:BW), LXBC(max(1, nl), 0:NV - 1))
 #if defined(HAVE_HIP)
     call device_buffer(p_dr, b_dr, n_dr); call device_buffer(p_ds, b_ds, n_ds)
@@ -239,12 +503,13 @@ contains
     !$omp target enter data map(alloc: b_dr, b_ds, b_ur, b_us)
 #endif
     allocate (b_gs(max(1, n_gs)), b_gr(max(1, n_gr)))
-    !$omp target enter data map(to: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
-    !$omp target enter data map(alloc: LA, LX, LABC, LXBC, b_gs, b_gr, ucorrAbc)
+    !$omp target enter data map(to: lix, lm, ln0, bln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n, off_cs, off_cr)
+    !$omp target enter data map(alloc: LA, LX, LABC, LXBC, b_gs, b_gr, ucorrAbc, LU, MmS, WPS, b_cs, b_cr)
     if (lmean > 0 .and. abs(meanflowx) > 1.0d-10) then
       ucorr_row0 = NV*ln0(lmean); ucorr_top = top
       allocate (ucorrA(ucorr_row0:rhi, -BW:BW), ucw(ucorr_row0:rhi, -BW:BW))
       ucw = 0.0d0
+      allocate (ucS(ucorr_row0:rhi, -BW:BW, 0:nslot - 1), ucbcS(0:NV - 1, -BW:BW, 0:nslot - 1))
     else
       allocate (ucw(1, 1))
     end if
@@ -279,7 +544,7 @@ contains
       bo_ds(b) = pre_ds(bat_l(b)); bo_ur(b) = pre_ur(bat_l(b))
       bo_dr(b) = n_dr
       if (bat_l(b) <= nl .and. n_dr > 0) bo_dr(b) = off_dr(bat_l(b))
-      bo_us(b) = merge(2*NV*(bat_l(b) - 1), 0, n_us > 0)
+      bo_us(b) = merge(us_slot*(bat_l(b) - 1), 0, n_us > 0)
     end do
   end subroutine make_batches
 
@@ -340,8 +605,8 @@ contains
 #endif
   subroutine free_layout()
     if (.not. have_layout) return
-    !$omp target exit data map(delete: lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n)
-    !$omp target exit data map(delete: LA, LX, LABC, LXBC, b_gs, b_gr, ucorrAbc)
+    !$omp target exit data map(delete: lix, lm, ln0, bln0, off_dr, off_ds, off_ur, off_gs, gix, giz, dc, d1n, off_cs, off_cr)
+    !$omp target exit data map(delete: LA, LX, LABC, LXBC, b_gs, b_gr, ucorrAbc, LU, MmS, WPS, b_cs, b_cr)
 #if defined(HAVE_HIP)
     call omp_target_free(p_dr, omp_get_default_device()); call omp_target_free(p_ds, omp_get_default_device())
     call omp_target_free(p_ur, omp_get_default_device()); call omp_target_free(p_us, omp_get_default_device())
@@ -353,10 +618,10 @@ contains
 #endif
     !$omp target exit data map(delete: ucw)
     deallocate (ucw)
-    if (allocated(ucorrA)) deallocate (ucorrA)
-    deallocate (lix, lm, ln0, off_dr, off_ds, off_ur, off_gs, gix, giz)
+    if (allocated(ucorrA)) deallocate (ucorrA, ucS, ucbcS)
+    deallocate (lix, lm, ln0, bln0, off_dr, off_ds, off_ur, off_gs, gix, giz, off_cs, off_cr, b_cs, b_cr)
     deallocate (bat_l, bo_dr, bo_ds, bo_ur, bo_us)
-    deallocate (LA, LX, LABC, LXBC, b_gs, b_gr)
+    deallocate (LA, LX, LABC, LXBC, b_gs, b_gr, LU, MmS, WPS)
     have_layout = .false.
   end subroutine free_layout
 
@@ -368,19 +633,36 @@ contains
   subroutine pipe_linsolve_run(lambda)
     real(C_DOUBLE), intent(in) :: lambda
     integer :: ierr, nreq
-    integer(C_INT) :: ib, lfirst, llast, n0, n1
+    integer(C_INT) :: ib, lfirst, llast, n0, n1, s
     type(MPI_Request), allocatable :: req(:)
     real(C_DOUBLE) :: t0
+    logical :: hit
 
     if (st_on < 0) then
       if (.not. env_int('CHANNEL_PIPE_SOLVE_TIMING', st_on)) st_on = 0
     end if
     nst_calls = nst_calls + 1
     call make_layout()
-    allocate (req(2*nbat))
+    allocate (req(2*nbat + 1))
+    ! the slot of this lambda (the same choice on every rank: lambda is global)
+    hit = .false.
+    cur_slot = 0
+    if (nslot > 1) then
+      cur_slot = minloc(slot_use, 1) - 1
+      do s = nslot - 1, 0, -1
+        if (slot_lam(s) == lambda) then
+          hit = .true.; cur_slot = s
+        end if
+      end do
+      use_clock = use_clock + 1; slot_use(cur_slot) = use_clock
+    end if
 
-    ! wall -> axis, batch by batch
     nreq = 0
+    if (twist_n > 0) call closure_exchange(req, nreq)
+    if (tw_low) then
+      call sweeps_low(lambda, req, nreq)
+    else
+    ! wall -> axis, batch by batch
     do ib = 0, nbat - 1
       lfirst = bat_l(ib); llast = bat_l(ib + 1) - 1
       t0 = stamp()
@@ -401,10 +683,14 @@ contains
         !$omp target update to(b_dr(n0 + 1:n1))
 #endif
       end if
-      call factorise_lines(lfirst, llast, lambda)
+      if (hit) then
+        call forward_lines(lfirst, llast)
+      else
+        call factorise_lines(lfirst, llast, lambda)
+      end if
       if (.not. py_first) then
         n0 = bo_ds(ib); n1 = bo_ds(ib + 1)
-        call pack_down(lfirst, llast)
+        call pack_down(lfirst, llast, hit)
 #if !defined(HAVE_HIP)
         !$omp target update from(b_ds(n0 + 1:n1))
 #endif
@@ -420,7 +706,6 @@ contains
       end if
       call lap(2, t0)
     end do
-    if (allocated(ucorrA)) call keep_mean_line()
 
     ! axis -> wall, batch by batch
     do ib = 0, nbat - 1
@@ -462,9 +747,13 @@ contains
       end if
       call lap(4, t0)
     end do
+    end if
+    if (nslot > 1) slot_lam(cur_slot) = lambda
+    if (allocated(ucorrA)) call keep_mean_line(hit)
     t0 = stamp()
     ! (one y rank: no MPI call at all, the solve tests run without MPI_Init)
     if (nreq > 0) call MPI_Waitall(nreq, req(1:nreq), MPI_STATUSES_IGNORE, ierr)
+    if (tw_low) call lower_ghost()
 
     ! Lines that start on this rank's first row (iy0 = py_lo) do not reach the
     ! rank below, which still needs their axis row as its upper ghost row: the
@@ -482,8 +771,495 @@ contains
 
     call lap(5, t0)
     call store_lines()
+    if (pipe_keep_pressure) call store_pressure()
     call lap(6, t0)
   end subroutine pipe_linsolve_run
+
+  ! The twisted solve (CHANNEL_PIPE_TWIST, see twist_n): the right-hand sides
+  ! of the axis closures whose next node is on the rank above, before the sweeps.
+  subroutine closure_exchange(req, nreq)
+    type(MPI_Request), intent(inout) :: req(:)
+    integer, intent(inout) :: nreq
+    integer :: ierr
+    if (ipy >= 1 .and. ipy <= twist_n) then
+      call pack_closure()
+      !$omp target update from(b_cs)
+      nreq = nreq + 1
+      call MPI_Isend(b_cs, n_cs, MPI_DOUBLE_PRECISION, ipy - 1, TAG_CLOS, MPI_COMM_Y, req(nreq), ierr)
+    end if
+    if (tw_low) then
+      call MPI_Recv(b_cr, n_cr, MPI_DOUBLE_PRECISION, ipy + 1, TAG_CLOS, MPI_COMM_Y, MPI_STATUS_IGNORE, ierr)
+      !$omp target update to(b_cr)
+    end if
+  end subroutine closure_exchange
+
+  subroutine pack_closure()
+    integer(C_INT) :: l, k, o, ix, m, l_nl, l_lo
+    l_nl = nl; l_lo = py_lo
+    !$omp target teams distribute parallel do default(none) shared(prhs, lix, lm, off_cs, b_cs, l_nl, l_lo) &
+    !$omp private(l, k, o, ix, m)
+    do l = 1, l_nl
+      o = off_cs(l)
+      if (o < 0) cycle
+      ix = lix(l); m = lm(l)
+      b_cs(o + 2*PP + 1) = 0.0d0; b_cs(o + 2*PP + 2) = 0.0d0
+      do k = PU, PW
+        b_cs(o + 2*k + 1) = real(prhs(l_lo, m, ix, k), C_DOUBLE)
+        b_cs(o + 2*k + 2) = real(aimag(prhs(l_lo, m, ix, k)), C_DOUBLE)
+      end do
+    end do
+  end subroutine pack_closure
+
+  ! The two sweeps of a lower rank of the twisted solve.  Axis -> meeting
+  ! rank: factorise from the axis up and pass the last node on; the meeting
+  ! rank solves each batch through right away (the interface, the solution
+  ! up to the rank above and down from its last node).  Then meeting rank ->
+  ! axis: the back substitution downwards.
+  ! Timing parts: 1 wait for the rank below, 2 factorisation, 3 wait for the
+  ! rank above, 4 interface and back substitution.
+  subroutine sweeps_low(lambda, req, nreq)
+    real(C_DOUBLE), intent(in) :: lambda
+    type(MPI_Request), intent(inout) :: req(:)
+    integer, intent(inout) :: nreq
+    integer :: ierr
+    integer(C_INT) :: ib, lfirst, llast, n0, n1
+    real(C_DOUBLE) :: t0
+    do ib = 0, nbat - 1
+      lfirst = bat_l(ib); llast = bat_l(ib + 1) - 1
+      t0 = stamp()
+      if (.not. py_first) then
+        n0 = bo_ur(ib); n1 = bo_ur(ib + 1)
+        @:mpi_recv(b_ur, n0, n1, ipy - 1, TAG_LUF)
+      end if
+      call lap(1, t0)
+      call factorise_lu_lines(lfirst, llast, lambda)
+      call lap(2, t0)
+      if (tw_meet) then
+        n0 = bo_dr(ib); n1 = bo_dr(ib + 1)
+        @:mpi_recv(b_dr, n0, n1, ipy + 1, TAG_DOWN)
+        call lap(3, t0)
+        call interface_lines(lfirst, llast)
+        n0 = bo_us(ib); n1 = bo_us(ib + 1)
+        call pack_up(lfirst, llast)
+        @:mpi_isend(b_us, n0, n1, ipy + 1, TAG_UP)
+        call backsub_down_lines(lfirst, llast)
+        if (.not. py_first) then
+          n0 = bo_ds(ib); n1 = bo_ds(ib + 1)
+          call pack_lu_down(lfirst, llast)
+          @:mpi_isend(b_ds, n0, n1, ipy - 1, TAG_LUB)
+        end if
+        call lap(4, t0)
+      else
+        n0 = bo_us(ib); n1 = bo_us(ib + 1)
+        call pack_lu_up(lfirst, llast)
+        @:mpi_isend(b_us, n0, n1, ipy + 1, TAG_LUF)
+        call lap(2, t0)
+      end if
+    end do
+    if (tw_meet) return
+    do ib = 0, nbat - 1
+      lfirst = bat_l(ib); llast = bat_l(ib + 1) - 1
+      t0 = stamp()
+      n0 = bo_dr(ib); n1 = bo_dr(ib + 1)
+      @:mpi_recv(b_dr, n0, n1, ipy + 1, TAG_LUB)
+      call lap(3, t0)
+      call backsub_down_lines(lfirst, llast)
+      if (.not. py_first) then
+        n0 = bo_ds(ib); n1 = bo_ds(ib + 1)
+        call pack_lu_down(lfirst, llast)
+        @:mpi_isend(b_ds, n0, n1, ipy - 1, TAG_LUB)
+      end if
+      call lap(4, t0)
+    end do
+  end subroutine sweeps_low
+
+  ! The lower ghost row of a lower rank: the solution on the last node of
+  ! the rank below (after the sweeps, when the send buffers are free).
+  subroutine lower_ghost()
+    type(MPI_Request) :: rq
+    integer :: ierr, n
+    n = 2*NV*(n_ur/SLOTL)
+    if (.not. py_first) then
+#if defined(HAVE_HIP)
+      !$omp target data use_device_addr(b_ur)
+#endif
+      call MPI_Irecv(b_ur(1), n, MPI_DOUBLE_PRECISION, ipy - 1, TAG_LGHOST, MPI_COMM_Y, rq, ierr)
+#if defined(HAVE_HIP)
+      !$omp end target data
+#endif
+    end if
+    if (ipy + 1 < twist_n) then
+      call pack_up(1, nl)
+#if defined(HAVE_HIP)
+      !$omp target data use_device_addr(b_us)
+#else
+      !$omp target update from(b_us(1:2*NV*nl))
+#endif
+      call MPI_Send(b_us(1), 2*NV*nl, MPI_DOUBLE_PRECISION, ipy + 1, TAG_LGHOST, MPI_COMM_Y, ierr)
+#if defined(HAVE_HIP)
+      !$omp end target data
+#endif
+    end if
+    if (.not. py_first) then
+      call MPI_Wait(rq, MPI_STATUS_IGNORE, ierr)
+#if !defined(HAVE_HIP)
+      !$omp target update to(b_ur(1:max(1, n)))
+#endif
+      call unpack_lower_ghost()
+    end if
+  end subroutine lower_ghost
+
+  subroutine unpack_lower_ghost()
+    integer(C_INT) :: l, q, ib, k, o, l_nl, l_lo
+    l_nl = nl; l_lo = py_lo
+    !$omp target teams distribute parallel do default(none) shared(LX, off_ur, b_ur, l_nl, l_lo) private(l, q, ib, k, o)
+    do l = 1, l_nl
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+      o = off_ur(l)
+      if (o < 0) cycle
+      o = (o/SLOTL)*2*NV
+      do k = 0, NV - 1
+        LX(q, NV*(l_lo - 1) + k, ib) = dcmplx(b_ur(o + 2*k + 1), b_ur(o + 2*k + 2))
+      end do
+    end do
+  end subroutine unpack_lower_ghost
+
+  ! factorise_lines mirrored for the lower ranks of the twisted solve: per
+  ! line from its first own node up to the last, the node's rows assembled as
+  ! there (the axis closure from the unmodified next node, whose right-hand
+  ! side comes from the rank above when it is not on this rank), then per row
+  ! LUdecompStep and the forward elimination from the axis, with the upper
+  ! halves and reduced right-hand sides of the BW rows below in registers.
+  ! Within a node the unknowns are taken in the order w, v, u, p (row
+  ! NV*iy + NV - 1 - k of the elimination is unknown k of node iy), the mirror
+  ! of the UL order from the wall: the continuity equation, which has no p
+  ! term, then comes last, after the momentum rows of the node have brought
+  ! in p (in the order p, u, v, w its pivot is exactly zero on the node after
+  ! the axis closure).  In this order the band keeps its width BW.  Stored,
+  ! under the unknown's own row (LA(q, -j, NV*iy + k) = U(e, j), j = 1..BW, e
+  ! the row of the elimination), are the upper halves with unit diagonal and
+  ! the reduced right-hand sides, and for the mean mode the full rows
+  ! (multipliers, inverted pivot, upper halves) for the flow-rate correction.
+  ! The window starts with the last node of the rank below.
+  subroutine factorise_lu_lines(lfirst, llast, lambda)
+    integer(C_INT), intent(in) :: lfirst, llast
+    real(C_DOUBLE), intent(in) :: lambda
+    real(C_DOUBLE) :: nd(0:NV - 1, -BW:BW), cur(-BW:BW), wu(BW, 1:BW)
+    real(C_DOUBLE) :: Mm(0:NV - 1, 0:NV - 1), t(0:NV - 1, 0:2*NV - 1), piv, s, dcm
+    real(C_DOUBLE) :: alpha, d0, d1, drd, r, ri, lapl, rm, l_lam, l_alfa0, l_ni, l_q1, l_q2, ca, cx
+    logical :: l_axl
+    complex(C_DOUBLE_COMPLEX) :: xd(0:NV - 1), xw(BW), tc(0:NV - 1), sc
+    integer(C_INT) :: l, q, ib, ix, m, n0, o, iy, ia, row
+    integer(C_INT) :: l_a, l_b, l_hi, l_mean
+    logical :: closure, keepmean
+    l_a = lfirst; l_b = llast; l_hi = py_hi
+    l_alfa0 = alfa0; l_lam = lambda; l_ni = ni
+    l_axl = axis_limit; l_q1 = axq(1); l_q2 = axq(2)
+    l_mean = 0
+    if (allocated(ucorrA)) l_mean = lmean
+    !$omp target teams distribute parallel do default(none) &
+    !$omp shared(LA, LX, lix, lm, ln0, off_ur, b_ur, off_cr, b_cr, iy0, dc, y, prhs, pder, rinv, ucorrAbc, ucw, &
+    !$omp        l_a, l_b, l_hi, l_alfa0, l_lam, l_ni, l_mean, l_axl, l_q1, l_q2) &
+    !$omp private(l, q, ib, ix, m, n0, o, iy, ia, row, closure, keepmean, &
+    !$omp         nd, cur, wu, Mm, t, piv, s, dcm, alpha, d0, d1, drd, r, ri, lapl, rm, xd, xw, tc, sc, ca, cx)
+    do l = l_a, l_b
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+      ix = lix(l); m = lm(l); n0 = ln0(l)
+      keepmean = l == l_mean
+      alpha = ix*l_alfa0
+      rm = real(m, C_DOUBLE)
+#:for d in range(1, BW + 1)
+      xw(${d}$) = 0.0d0
+#:for j in range(1, BW + 1)
+      wu(${d}$, ${j}$) = 0.0d0
+#:endfor
+#:endfor
+      o = off_ur(l)
+      if (o >= 0) then
+#:for k in range(NV)
+#:for j in range(1, BW + 1)
+        wu(${k + 1}$, ${j}$) = b_ur(o + ${k*BW + j}$)
+#:endfor
+        xw(${k + 1}$) = dcmplx(b_ur(o + NODEL + ${2*k + 1}$), b_ur(o + NODEL + ${2*k + 2}$))
+#:endfor
+      end if
+
+      do iy = n0, l_hi
+        closure = iy == iy0(m)
+#:for k in range(NV)
+        xd(${k}$) = 0.0d0
+#:for j in range(-BW, BW + 1)
+        nd(${k}$, ${j}$) = 0.0d0
+#:endfor
+#:endfor
+        if (closure) then
+          ! the unmodified node iy0 + 1
+          ia = iy + 1
+          @:node_coefficients()
+          if (ia <= l_hi) then
+#:for k in range(PU, PW + 1)
+            xd(${k}$) = prhs(ia, m, ix, ${k}$)
+#:endfor
+          else
+            o = off_cr(l)
+#:for k in range(NV)
+            xd(${k}$) = dcmplx(b_cr(o + ${2*k + 1}$), b_cr(o + ${2*k + 2}$))
+#:endfor
+          end if
+          if (ix == 0 .and. m == 0) then
+#:for k in range(NV)
+#:for j in range(-BW, BW + 1)
+            ucorrAbc(${k}$, ${j}$) = nd(${k}$, ${j}$)
+#:endfor
+#:endfor
+          end if
+          @:mm_lu()
+          @:mm_solve()
+#:for k in range(NV)
+#:for j in range(-BW, BW + 1)
+          nd(${k}$, ${j}$) = 0.0d0
+#:endfor
+#:endfor
+          @:closure_rows()
+        else
+          ia = iy
+          @:node_coefficients()
+#:for k in range(PU, PW + 1)
+          xd(${k}$) = prhs(iy, m, ix, ${k}$)
+#:endfor
+        end if
+        ! LUdecompStep and the forward elimination, row by row in the order
+        ! PW, PV, PU, PP within the node (see below)
+#:for k in range(NV - 1, -1, -1)
+        row = NV*iy + ${k}$
+#:for j in range(-BW, BW + 1)
+        cur(${j}$) = 0.0d0
+#:endfor
+#:for j in range(-NV - k, 2*NV - k)
+        cur(${NV*((j + k)//NV) + k - (j + k)%NV}$) = nd(${k}$, ${j}$)
+#:endfor
+#:for kk in range(BW, 0, -1)
+        piv = cur(${-kk}$)
+#:for j in range(1, BW + 1)
+        cur(${j - kk}$) = cur(${j - kk}$) - piv*wu(${kk}$, ${j}$)
+#:endfor
+#:endfor
+        piv = 1/cur(0)
+        cur(0) = piv
+#:for j in range(1, BW + 1)
+        cur(${j}$) = cur(${j}$)*piv
+#:endfor
+        sc = xd(${k}$)
+#:for kk in range(BW, 0, -1)
+        sc = sc - cur(${-kk}$)*xw(${kk}$)
+#:endfor
+        sc = sc*cur(0)
+#:for j in range(1, BW + 1)
+        LA(q, ${-j}$, row, ib, 0) = cur(${j}$)
+#:endfor
+        LX(q, row, ib) = sc
+        if (keepmean) then
+#:for j in range(-BW, BW + 1)
+          ucw(row, ${j}$) = cur(${j}$)
+#:endfor
+        end if
+#:for d in range(BW, 1, -1)
+#:for j in range(1, BW + 1)
+        wu(${d}$, ${j}$) = wu(${d - 1}$, ${j}$)
+#:endfor
+        xw(${d}$) = xw(${d - 1}$)
+#:endfor
+#:for j in range(1, BW + 1)
+        wu(1, ${j}$) = cur(${j}$)
+#:endfor
+        xw(1) = sc
+#:endfor
+      end do
+    end do
+  end subroutine factorise_lu_lines
+
+  ! The meeting rank's interface, per line: its last node reduced from the
+  ! axis (x(r) + sum_j U(r, j) x(r + j) = LX(r)) and the first node of the
+  ! rank above reduced from the wall (from b_dr), 8 equations in the unknowns
+  ! of the two nodes, by Gaussian elimination with partial pivoting.  The
+  ! solution on the last node goes into LX; the one on the node above is
+  ! recomputed from it as the rank above's back substitution does (the same
+  ! operations on the same numbers), so that both ranks hold the same ghost
+  ! values.
+  subroutine interface_lines(lfirst, llast)
+    integer(C_INT), intent(in) :: lfirst, llast
+    real(C_DOUBLE) :: a(0:2*NV - 1, 0:2*NV - 1), lt(0:NV - 1, -BW:-1), tv, piv
+    complex(C_DOUBLE_COMPLEX) :: z(0:2*NV - 1), zt(0:NV - 1), xw(BW), sc, tz
+    integer(C_INT) :: l, q, ib, o, l_a, l_b, l_hi, l_top, l_mean
+    logical :: keepmean
+    l_a = lfirst; l_b = llast; l_hi = py_hi; l_top = py_hi + 1
+    l_mean = 0
+    if (allocated(ucorrA)) l_mean = lmean
+    !$omp target teams distribute parallel do default(none) &
+    !$omp shared(LA, LX, off_dr, b_dr, ucw, l_a, l_b, l_hi, l_top, l_mean) &
+    !$omp private(l, q, ib, o, keepmean, a, lt, tv, piv, z, zt, xw, sc, tz)
+    do l = l_a, l_b
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+      o = off_dr(l)
+      keepmean = l == l_mean
+#:for i in range(2*NV)
+#:for c in range(2*NV)
+      a(${i}$, ${c}$) = ${'1.0d0' if i == c else '0.0d0'}$
+#:endfor
+#:endfor
+#:for k in range(NV)
+#:for j in range(1, BW + 1)
+#:set cp = NV - 1 - k + j
+#:if cp < 2*NV
+      a(${k}$, ${NV*(cp//NV) + NV - 1 - cp%NV}$) = LA(q, ${-j}$, NV*l_hi + ${k}$, ib, 0)
+#:endif
+#:endfor
+      z(${k}$) = LX(q, NV*l_hi + ${k}$, ib)
+#:endfor
+#:for k in range(NV)
+#:for j in range(-BW, 0)
+      tv = b_dr(o + ${k*BW + j + BW + 1}$)
+      lt(${k}$, ${j}$) = tv
+#:if NV + k + j >= 0
+      a(${NV + k}$, ${NV + k + j}$) = tv
+#:endif
+      if (keepmean) ucw(NV*l_top + ${k}$, ${j}$) = tv
+#:endfor
+      zt(${k}$) = dcmplx(b_dr(o + NODEL + ${2*k + 1}$), b_dr(o + NODEL + ${2*k + 2}$))
+      z(${NV + k}$) = zt(${k}$)
+#:endfor
+#:for c in range(2*NV)
+#:for i in range(c + 1, 2*NV)
+      if (abs(a(${i}$, ${c}$)) > abs(a(${c}$, ${c}$))) then
+#:for cc in range(c, 2*NV)
+        tv = a(${c}$, ${cc}$); a(${c}$, ${cc}$) = a(${i}$, ${cc}$); a(${i}$, ${cc}$) = tv
+#:endfor
+        tz = z(${c}$); z(${c}$) = z(${i}$); z(${i}$) = tz
+      end if
+#:endfor
+#:if c < 2*NV - 1
+      piv = 1.0d0/a(${c}$, ${c}$)
+#:for i in range(c + 1, 2*NV)
+      tv = a(${i}$, ${c}$)*piv
+#:for cc in range(c + 1, 2*NV)
+      a(${i}$, ${cc}$) = a(${i}$, ${cc}$) - tv*a(${c}$, ${cc}$)
+#:endfor
+      z(${i}$) = z(${i}$) - tv*z(${c}$)
+#:endfor
+#:endif
+#:endfor
+#:for c in range(2*NV - 1, -1, -1)
+      sc = z(${c}$)
+#:for cc in range(c + 1, 2*NV)
+      sc = sc - a(${c}$, ${cc}$)*z(${cc}$)
+#:endfor
+      z(${c}$) = sc/a(${c}$, ${c}$)
+#:endfor
+      ! the last node, and the node above as backsubstitute_lines gets it there
+#:for d in range(1, BW + 1)
+      xw(${d}$) = 0.0d0
+#:endfor
+#:for k in range(NV)
+      LX(q, NV*l_hi + ${k}$, ib) = z(${k}$)
+      xw(${NV - k}$) = z(${k}$)
+#:endfor
+#:for k in range(NV)
+      sc = 0.0d0
+#:for j in range(-BW, 0)
+      sc = sc + lt(${k}$, ${j}$)*xw(${-j}$)
+#:endfor
+      sc = zt(${k}$) - sc
+      LX(q, NV*l_top + ${k}$, ib) = sc
+#:for d in range(BW, 1, -1)
+      xw(${d}$) = xw(${d - 1}$)
+#:endfor
+      xw(1) = sc
+#:endfor
+    end do
+  end subroutine interface_lines
+
+  ! The back substitution of a lower rank, from its last node (the meeting
+  ! rank: from the node below it, the interface solved the last) down to the
+  ! line's first own node, in the order of the elimination (ip, unknown
+  ! NV*(ip/NV) + NV - 1 - mod(ip, NV)); the solution on the node above comes
+  ! from the rank above (b_dr) except on the meeting rank.  The lanes of a
+  ! block start on the same row.
+  subroutine backsub_down_lines(lfirst, llast)
+    integer(C_INT), intent(in) :: lfirst, llast
+    integer(C_INT) :: l, q, ib, i, ip, o, rlo, l_a, l_b, l_top, l_rhi, l_is
+    logical :: l_meet
+    complex(C_DOUBLE_COMPLEX) :: sc, xw(BW)
+    l_a = lfirst; l_b = llast; l_top = py_hi + 1; l_rhi = NV*l_top + NV - 1; l_meet = tw_meet
+    l_is = merge(NV*py_hi - 1, NV*py_hi + NV - 1, tw_meet)
+    !$omp target teams distribute parallel do default(none) &
+    !$omp shared(LA, LX, ln0, off_dr, b_dr, l_a, l_b, l_top, l_rhi, l_is, l_meet) private(l, q, ib, i, ip, o, rlo, sc, xw)
+    do l = l_a, l_b
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+      rlo = NV*ln0(l)
+      if (.not. l_meet) then
+        o = off_dr(l)
+#:for k in range(NV)
+        LX(q, NV*l_top + ${k}$, ib) = dcmplx(b_dr(o + ${2*k + 1}$), b_dr(o + ${2*k + 2}$))
+#:endfor
+      end if
+#:for d in range(1, BW + 1)
+      xw(${d}$) = 0.0d0
+      ip = l_is + ${d}$
+      if (ip <= l_rhi) xw(${d}$) = LX(q, NV*(ip/NV) + NV - 1 - mod(ip, NV), ib)
+#:endfor
+      do ip = l_is, rlo, -1
+        i = NV*(ip/NV) + NV - 1 - mod(ip, NV)
+        sc = 0.0d0
+#:for j in range(1, BW + 1)
+        sc = sc + LA(q, ${-j}$, i, ib, 0)*xw(${j}$)
+#:endfor
+        sc = LX(q, i, ib) - sc
+        LX(q, i, ib) = sc
+#:for d in range(BW, 1, -1)
+        xw(${d}$) = xw(${d - 1}$)
+#:endfor
+        xw(1) = sc
+      end do
+    end do
+  end subroutine backsub_down_lines
+
+  ! The last node reduced from the axis, every line, for the rank above.
+  subroutine pack_lu_up(lfirst, llast)
+    integer(C_INT), intent(in) :: lfirst, llast
+    integer(C_INT) :: l, q, ib, k, j, o, l_a, l_b, l_hi
+    l_a = lfirst; l_b = llast; l_hi = py_hi
+    !$omp target teams distribute parallel do default(none) shared(LA, LX, b_us, l_a, l_b, l_hi) &
+    !$omp private(l, q, ib, k, j, o)
+    do l = l_a, l_b
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+      o = SLOTL*(l - 1)
+      do k = 0, NV - 1
+        do j = 1, BW
+          b_us(o + k*BW + j) = LA(q, -j, NV*l_hi + k, ib, 0)
+        end do
+        b_us(o + NODEL + 2*k + 1) = dreal(LX(q, NV*l_hi + k, ib))
+        b_us(o + NODEL + 2*k + 2) = dimag(LX(q, NV*l_hi + k, ib))
+      end do
+    end do
+  end subroutine pack_lu_up
+
+  ! The solution on the first own node, for the rank below.
+  subroutine pack_lu_down(lfirst, llast)
+    integer(C_INT), intent(in) :: lfirst, llast
+    integer(C_INT) :: l, q, ib, k, o, l_a, l_b, l_lo
+    l_a = lfirst; l_b = llast; l_lo = py_lo
+    !$omp target teams distribute parallel do default(none) shared(LX, off_ds, b_ds, l_a, l_b, l_lo) &
+    !$omp private(l, q, ib, k, o)
+    do l = l_a, l_b
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+      o = off_ds(l)
+      if (o < 0) cycle
+      do k = 0, NV - 1
+        b_ds(o + 2*k + 1) = dreal(LX(q, NV*l_lo + k, ib))
+        b_ds(o + 2*k + 2) = dimag(LX(q, NV*l_lo + k, ib))
+      end do
+    end do
+  end subroutine pack_lu_down
 
   ! Per line, from the wall towards the axis, node by node: the node's rows
   ! assembled in registers (the equations d0 r u - lambda Dt(u) etc. of
@@ -510,15 +1286,17 @@ contains
     logical :: l_axl
     complex(C_DOUBLE_COMPLEX) :: xd(0:NV - 1), xw(BW), tc(0:NV - 1), sc, b
     integer(C_INT) :: l, q, ib, ix, m, n0, o, iy, ia, sub, row
-    integer(C_INT) :: l_a, l_b, l_lo, l_hi, l_ny, l_top, l_mean
-    logical :: l_last, closure, keepmean
+    integer(C_INT) :: l_a, l_b, l_lo, l_hi, l_ny, l_top, l_mean, l_s
+    logical :: l_last, closure, keepmean, l_keep
     l_a = lfirst; l_b = llast; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1
     l_last = py_last; l_alfa0 = alfa0; l_lam = lambda; l_ni = ni
     l_axl = axis_limit; l_q1 = axq(1); l_q2 = axq(2)
     l_mean = 0
     if (allocated(ucorrA)) l_mean = lmean
+    l_s = cur_slot; l_keep = nslot > 1
     !$omp target teams distribute parallel do default(none) &
     !$omp shared(LA, LX, LABC, LXBC, lix, lm, ln0, off_dr, b_dr, iy0, dc, d1n, V, y, prhs, pder, rinv, ucorrAbc, ucw, &
+    !$omp        LU, MmS, WPS, l_s, l_keep, &
     !$omp        l_a, l_b, l_lo, l_hi, l_ny, l_top, l_last, l_alfa0, l_lam, l_ni, l_mean, l_axl, l_q1, l_q2) &
     !$omp private(l, q, ib, ix, m, n0, o, iy, ia, sub, row, closure, keepmean, &
     !$omp         nd, cur, wl, Mm, t, piv, s, dcm, alpha, d0, d1, drd, r, ri, lapl, rm, tv, xd, xw, tc, sc, b, ca, cx)
@@ -543,7 +1321,7 @@ contains
         tv = b_dr(off_dr(l) + ${k*BW + j + BW + 1}$)
       end if
       wl(${k + 1}$, ${j}$) = tv
-      LA(q, ${j}$, NV*l_top + ${k}$, ib) = tv
+      LA(q, ${j}$, NV*l_top + ${k}$, ib, l_s) = tv
       if (keepmean) ucw(NV*l_top + ${k}$, ${j}$) = tv
 #:endfor
       if (l_last) then
@@ -579,46 +1357,7 @@ contains
 #:endfor
           else
             if (ia >= iy0(m) + 1 .and. ia <= min(l_ny - 1, l_hi)) then
-#:for j in [-1, 0, 1]
-#:set oj = NV*j
-              d0 = pder(ia, 0, ${j}$); d1 = pder(ia, 1, ${j}$); drd = pder(ia, 2, ${j}$)
-              r = y(ia + ${j}$); ri = rinv(ia + ${j}$)
-              lapl = drd - d0*(alpha**2*r + rm**2*ri)
-              ! continuity: d0 (alpha r u + m w) - d1 r (i v)
-              nd(${PP}$, ${oj + PU - PP}$) = d0*alpha*r
-              nd(${PP}$, ${oj + PV - PP}$) = -(d1*r)
-              nd(${PP}$, ${oj + PW - PP}$) = d0*rm
-              ! x momentum: d0 r u - lambda (ni lapl u - alpha d0 r p)
-              nd(${PU}$, ${oj + PP - PU}$) = l_lam*(alpha*d0*r)
-              nd(${PU}$, ${oj + PU - PU}$) = d0*r - l_lam*(l_ni*lapl)
-              ! r momentum: d0 r (iv) - lambda (ni [(lapl - d0/r) iv + 2 m d0/r w] - (d1 r - d0) p)
-              nd(${PV}$, ${oj + PP - PV}$) = l_lam*(d1*r - d0)
-              nd(${PV}$, ${oj + PV - PV}$) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
-              nd(${PV}$, ${oj + PW - PV}$) = -(l_lam*(l_ni*(2*rm*d0*ri)))
-              ! theta momentum: d0 r w - lambda (ni [(lapl - d0/r) w + 2 m d0/r iv] - m d0 p)
-              nd(${PW}$, ${oj + PP - PW}$) = l_lam*(rm*d0)
-              nd(${PW}$, ${oj + PV - PW}$) = -(l_lam*(l_ni*(2*rm*d0*ri)))
-              nd(${PW}$, ${oj + PW - PW}$) = d0*r - l_lam*(l_ni*(lapl - d0*ri))
-#:endfor
-            ! CHANNEL_PIPE_AXIS=limit: the axis values of the viscous f/r terms of
-            ! row 1 from f'(0) = q1 f(1) + q2 f(2) (offsets 0 and NV)
-            if (l_axl .and. ia == 1 .and. iy0(m) == 0) then
-              d0 = pder(1, 0, -1)
-              if (abs(m) == 1) then
-                ca = l_lam*l_ni*d0*rm**2
-                nd(${PU}$, 0) = nd(${PU}$, 0) + ca*l_q1
-                nd(${PU}$, ${NV}$) = nd(${PU}$, ${NV}$) + ca*l_q2
-              else if (abs(m) == 0 .or. abs(m) == 2) then
-                ca = l_lam*l_ni*d0*(rm**2 + 1)
-                cx = -(l_lam*l_ni*2*rm*d0)
-#:for e, o in [(PV, PW), (PW, PV)]
-                nd(${e}$, 0) = nd(${e}$, 0) + ca*l_q1
-                nd(${e}$, ${NV}$) = nd(${e}$, ${NV}$) + ca*l_q2
-                nd(${e}$, ${o - e}$) = nd(${e}$, ${o - e}$) + cx*l_q1
-                nd(${e}$, ${NV + o - e}$) = nd(${e}$, ${NV + o - e}$) + cx*l_q2
-#:endfor
-              end if
-            end if
+              @:node_coefficients()
             end if
             if (ia >= n0 .and. ia <= min(l_hi, l_ny - 1)) then
 #:for k in range(PU, PW + 1)
@@ -634,62 +1373,16 @@ contains
 #:endfor
 #:endfor
             end if
+            @:mm_lu()
+            if (l_keep) then
 #:for k in range(NV)
 #:for c in range(NV)
-            Mm(${k}$, ${c}$) = nd(${k}$, ${c - k + NV}$)              ! unknowns of row iy0 + 2
-#:endfor
-#:for c in range(2*NV)
-            t(${k}$, ${c}$) = nd(${k}$, ${c - k - NV}$)               ! unknowns of rows iy0, iy0 + 1
-#:endfor
-            tc(${k}$) = xd(${k}$)
-#:endfor
-            ! LUdecomp of banded_lu
-#:for i in range(NV - 1, 0, -1)
-            piv = 1.0d0/Mm(${i}$, ${i}$); Mm(${i}$, ${i}$) = piv
-#:for j in range(i)
-            Mm(${i}$, ${j}$) = Mm(${i}$, ${j}$)*piv
-#:endfor
-#:for k in range(i)
-            piv = Mm(${k}$, ${i}$)
-#:for j in range(i)
-            Mm(${k}$, ${j}$) = Mm(${k}$, ${j}$) - piv*Mm(${i}$, ${j}$)
+              MmS(l, ${k}$, ${c}$, l_s) = Mm(${k}$, ${c}$)
 #:endfor
 #:endfor
-#:endfor
-            Mm(0, 0) = 1.0d0/Mm(0, 0)
+            end if
             ! Mm .bs. column, for each column of t and for tc (LLUdiv of banded_lu)
-#:for c in range(2*NV)
-            t(${NV - 1}$, ${c}$) = t(${NV - 1}$, ${c}$)*Mm(${NV - 1}$, ${NV - 1}$)
-#:for i in range(NV - 2, -1, -1)
-            s = 0.0d0
-#:for j in range(i + 1, NV)
-            s = s + Mm(${i}$, ${j}$)*t(${j}$, ${c}$)
-#:endfor
-            t(${i}$, ${c}$) = (t(${i}$, ${c}$) - s)*Mm(${i}$, ${i}$)
-#:endfor
-#:for i in range(1, NV)
-            s = 0.0d0
-#:for j in range(i)
-            s = s + Mm(${i}$, ${j}$)*t(${j}$, ${c}$)
-#:endfor
-            t(${i}$, ${c}$) = t(${i}$, ${c}$) - s
-#:endfor
-#:endfor
-            tc(${NV - 1}$) = tc(${NV - 1}$)*Mm(${NV - 1}$, ${NV - 1}$)
-#:for i in range(NV - 2, -1, -1)
-            sc = 0.0d0
-#:for j in range(i + 1, NV)
-            sc = sc + Mm(${i}$, ${j}$)*tc(${j}$)
-#:endfor
-            tc(${i}$) = (tc(${i}$) - sc)*Mm(${i}$, ${i}$)
-#:endfor
-#:for i in range(1, NV)
-            sc = 0.0d0
-#:for j in range(i)
-            sc = sc + Mm(${i}$, ${j}$)*tc(${j}$)
-#:endfor
-            tc(${i}$) = tc(${i}$) - sc
-#:endfor
+            @:mm_solve()
           end if
         end do
         ! the unmodified first node of this rank, for the axis closure below
@@ -702,19 +1395,12 @@ contains
 #:endfor
         end if
         if (closure) then
-#:for k in range(NV)
-          dcm = dc(abs(m), ${k}$, 2)
-          nd(${k}$, 0) = dc(abs(m), ${k}$, 0)
-          nd(${k}$, ${NV}$) = dc(abs(m), ${k}$, 1)
-#:for c in range(2*NV)
-          nd(${k}$, ${c - k}$) = nd(${k}$, ${c - k}$) - dcm*t(${k}$, ${c}$)
-#:endfor
-          xd(${k}$) = -dcm*tc(${k}$)
-#:endfor
+        @:closure_rows()
         end if
         if (l_last .and. iy == l_ny - 1 .and. .not. (ix == 0 .and. m == 0)) then
 #:for k in [PU, PW]
           piv = nd(${k}$, ${PP - k + NV}$)/nd(${PV}$, ${PP - PV + NV}$)
+          if (l_keep) WPS(l, ${(k - PU)//2 + 1}$, l_s) = piv
 #:for c in range(-NV, 2*NV)
           nd(${k}$, ${c - k}$) = nd(${k}$, ${c - k}$) - piv*nd(${PV}$, ${c - PV}$)
 #:endfor
@@ -751,8 +1437,13 @@ contains
 #:endfor
         sc = sc*cur(0)
 #:for j in range(-BW, 0)
-        LA(q, ${j}$, row, ib) = cur(${j}$)
+        LA(q, ${j}$, row, ib, l_s) = cur(${j}$)
 #:endfor
+        if (l_keep) then
+#:for j in range(0, BW + 1)
+          LU(q, ${j}$, row, ib, l_s) = cur(${j}$)
+#:endfor
+        end if
         LX(q, row, ib) = sc
         if (keepmean) then
 #:for j in range(-BW, BW + 1)
@@ -774,41 +1465,178 @@ contains
     end do
   end subroutine factorise_lines
 
+  ! The right-hand side part of factorise_lines with the factorisation of slot
+  ! cur_slot: per line, from the top node towards the axis, the rows' right-hand
+  ! sides (prhs, the wall values), the axis closure with the kept LU of its 4x4
+  ! block, the wall row with the kept pivots, then per row LeftLUDivStep1 with
+  ! the kept upper halves.  Every operation is the one factorise_lines does on
+  ! the same numbers, in the same order.
+  subroutine forward_lines(lfirst, llast)
+    integer(C_INT), intent(in) :: lfirst, llast
+    real(C_DOUBLE) :: Mm(0:NV - 1, 0:NV - 1), dcm, rm, l_alfa0
+    complex(C_DOUBLE_COMPLEX) :: xd(0:NV - 1), xw(BW), tc(0:NV - 1), sc, b
+    integer(C_INT) :: l, q, ib, ix, m, n0, o, iy, ia, row
+    integer(C_INT) :: l_a, l_b, l_lo, l_hi, l_ny, l_top, l_s
+    logical :: l_last, closure
+    l_a = lfirst; l_b = llast; l_lo = py_lo; l_hi = py_hi; l_ny = ny; l_top = py_hi + 1
+    l_last = py_last; l_alfa0 = alfa0; l_s = cur_slot
+    !$omp target teams distribute parallel do default(none) &
+    !$omp shared(LU, LX, LXBC, MmS, WPS, lix, lm, ln0, off_dr, b_dr, iy0, dc, d1n, V, y, prhs, &
+    !$omp        l_a, l_b, l_lo, l_hi, l_ny, l_top, l_last, l_alfa0, l_s) &
+    !$omp private(l, q, ib, ix, m, n0, o, iy, ia, row, closure, Mm, dcm, rm, xd, xw, tc, sc, b)
+    do l = l_a, l_b
+      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+      ix = lix(l); m = lm(l); n0 = ln0(l)
+      rm = real(m, C_DOUBLE)
+#:for d in range(1, BW + 1)
+      xw(${d}$) = 0.0d0
+#:endfor
+#:for k in range(NV)
+      if (l_last) then
+#:if k == 0
+        xw(${k + 1}$) = 0.0d0
+#:else
+        xw(${k + 1}$) = V(l_ny, m, ix, ${k}$)
+#:endif
+      else
+        xw(${k + 1}$) = dcmplx(b_dr(off_dr(l) + NODEL + ${2*k + 1}$), b_dr(off_dr(l) + NODEL + ${2*k + 2}$))
+      end if
+      LX(q, NV*l_top + ${k}$, ib) = xw(${k + 1}$)
+#:endfor
+
+      do iy = l_top - 1, n0, -1
+        closure = iy == iy0(m)
+        if (closure) then
+          ! the right-hand side of the unmodified node iy0 + 1, through the 4x4 block
+          ia = iy + 1
+#:for k in range(NV)
+          xd(${k}$) = 0.0d0
+#:endfor
+          if (iy0(m) == l_hi) then
+            o = off_dr(l) + SLOTL
+#:for k in range(NV)
+            xd(${k}$) = dcmplx(b_dr(o + NODE + ${2*k + 1}$), b_dr(o + NODE + ${2*k + 2}$))
+#:endfor
+          else if (ia >= n0 .and. ia <= min(l_hi, l_ny - 1)) then
+#:for k in range(PU, PW + 1)
+            xd(${k}$) = prhs(ia, m, ix, ${k}$)
+#:endfor
+          end if
+#:for k in range(NV)
+#:for c in range(NV)
+          Mm(${k}$, ${c}$) = MmS(l, ${k}$, ${c}$, l_s)
+#:endfor
+          tc(${k}$) = xd(${k}$)
+#:endfor
+          tc(${NV - 1}$) = tc(${NV - 1}$)*Mm(${NV - 1}$, ${NV - 1}$)
+#:for i in range(NV - 2, -1, -1)
+          sc = 0.0d0
+#:for j in range(i + 1, NV)
+          sc = sc + Mm(${i}$, ${j}$)*tc(${j}$)
+#:endfor
+          tc(${i}$) = (tc(${i}$) - sc)*Mm(${i}$, ${i}$)
+#:endfor
+#:for i in range(1, NV)
+          sc = 0.0d0
+#:for j in range(i)
+          sc = sc + Mm(${i}$, ${j}$)*tc(${j}$)
+#:endfor
+          tc(${i}$) = tc(${i}$) - sc
+#:endfor
+        end if
+#:for k in range(NV)
+        xd(${k}$) = 0.0d0
+#:endfor
+        if (iy >= n0 .and. iy <= min(l_hi, l_ny - 1)) then
+#:for k in range(PU, PW + 1)
+          xd(${k}$) = prhs(iy, m, ix, ${k}$)
+#:endfor
+        end if
+        if (iy == l_lo .and. iy0(m) == l_lo - 1) then
+#:for k in range(NV)
+          LXBC(l, ${k}$) = xd(${k}$)
+#:endfor
+        end if
+        if (closure) then
+#:for k in range(NV)
+          dcm = dc(abs(m), ${k}$, 2)
+          xd(${k}$) = -dcm*tc(${k}$)
+#:endfor
+        end if
+        if (l_last .and. iy == l_ny - 1 .and. .not. (ix == 0 .and. m == 0)) then
+#:for k in [PU, PW]
+          xd(${k}$) = xd(${k}$) - WPS(l, ${(k - PU)//2 + 1}$, l_s)*xd(${PV}$)
+#:endfor
+          b = -dcmplx(0.0d0, ix*l_alfa0)*V(l_ny, m, ix, 1) - dcmplx(0.0d0, rm)*V(l_ny, m, ix, 3)/y(l_ny) &
+              - (d1n(1) + 1/y(l_ny))*V(l_ny, m, ix, 2)
+          xd(${PV}$) = b
+        end if
+#:for k in range(NV - 1, -1, -1)
+        row = NV*iy + ${k}$
+        sc = xd(${k}$)
+#:for kk in range(BW, 0, -1)
+        sc = sc - LU(q, ${kk}$, row, ib, l_s)*xw(${kk}$)
+#:endfor
+        sc = sc*LU(q, 0, row, ib, l_s)
+        LX(q, row, ib) = sc
+#:for d in range(BW, 1, -1)
+        xw(${d}$) = xw(${d - 1}$)
+#:endfor
+        xw(1) = sc
+#:endfor
+      end do
+    end do
+  end subroutine forward_lines
+
   ! The factorised band of the mean mode, for the flow-rate correction.
-  subroutine keep_mean_line()
+  subroutine keep_mean_line(hit)
+    logical, intent(in) :: hit
+    if (hit) then
+      ucorrA = ucS(:, :, cur_slot); ucorrAbc = ucbcS(:, :, cur_slot)
+      return
+    end if
     !$omp target update from(ucw)
     ucorrA = ucw
     if (iy0(0) >= py_lo) then
       !$omp target update from(ucorrAbc)
     end if
+    ucS(:, :, cur_slot) = ucorrA; ucbcS(:, :, cur_slot) = ucorrAbc
   end subroutine keep_mean_line
 
   ! The factorised first node and its reduced right-hand side, and for lines
   ! whose axis row is the last row of the rank below, the unfactorised first
   ! node (LABC, LXBC).
-  subroutine pack_down(lfirst, llast)
+  ! With rhs_only (a kept factorisation) only the right-hand sides: the rank
+  ! below has the bands of this lambda already.
+  subroutine pack_down(lfirst, llast, rhs_only)
     integer(C_INT), intent(in) :: lfirst, llast
-    integer(C_INT) :: l, q, ib, k, j, o, l_a, l_b, l_lo
-    l_a = lfirst; l_b = llast; l_lo = py_lo
+    logical, intent(in) :: rhs_only
+    integer(C_INT) :: l, q, ib, k, j, o, l_a, l_b, l_lo, l_s
+    logical :: l_ro
+    l_a = lfirst; l_b = llast; l_lo = py_lo; l_s = cur_slot; l_ro = rhs_only
     !$omp target teams distribute parallel do default(none) &
-    !$omp shared(LA, LX, LABC, LXBC, lm, iy0, off_ds, b_ds, l_a, l_b, l_lo) private(l, q, ib, k, j, o)
+    !$omp shared(LA, LX, LABC, LXBC, lm, iy0, off_ds, b_ds, l_a, l_b, l_lo, l_s, l_ro) private(l, q, ib, k, j, o)
     do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       o = off_ds(l)
       if (o < 0) cycle
       do k = 0, NV - 1
-        do j = -BW, -1
-          b_ds(o + k*BW + j + BW + 1) = LA(q, j, NV*l_lo + k, ib)
-        end do
+        if (.not. l_ro) then
+          do j = -BW, -1
+            b_ds(o + k*BW + j + BW + 1) = LA(q, j, NV*l_lo + k, ib, l_s)
+          end do
+        end if
         b_ds(o + NODEL + 2*k + 1) = dreal(LX(q, NV*l_lo + k, ib))
         b_ds(o + NODEL + 2*k + 2) = dimag(LX(q, NV*l_lo + k, ib))
       end do
       if (iy0(lm(l)) == l_lo - 1) then
         o = o + SLOTL
         do k = 0, NV - 1
-          do j = -BW, BW
-            b_ds(o + k*(2*BW + 1) + j + BW + 1) = LABC(l, k, j)
-          end do
+          if (.not. l_ro) then
+            do j = -BW, BW
+              b_ds(o + k*(2*BW + 1) + j + BW + 1) = LABC(l, k, j)
+            end do
+          end if
           b_ds(o + NODE + 2*k + 1) = dreal(LXBC(l, k))
           b_ds(o + NODE + 2*k + 2) = dimag(LXBC(l, k))
         end do
@@ -817,31 +1645,49 @@ contains
   end subroutine pack_down
 
   ! LeftLUDivStep2 per line, from the last node of the rank below (when the
-  ! line reaches it) up to the top node.
+  ! line reaches it) up to the top node.  The BW unknowns below the current
+  ! row stay in registers (xw(d) = x(i - d)), so that each row reads its
+  ! lower half and its own unknown once; rows below the line's first known
+  ! row are zero in the window, which adds only exact zeros to the sums
+  ! (same order of operations as ldiv_step2).
   subroutine backsubstitute_lines(lfirst, llast)
     integer(C_INT), intent(in) :: lfirst, llast
-    integer(C_INT) :: l, q, ib, k, j, i, o, rlo, xlo, l_a, l_b, l_rhi
-    complex(C_DOUBLE_COMPLEX) :: sc
-    l_a = lfirst; l_b = llast; l_rhi = NV*(py_hi + 1) + NV - 1
+    integer(C_INT) :: l, q, ib, i, o, rlo, l_a, l_b, l_rhi, l_s
+    complex(C_DOUBLE_COMPLEX) :: sc, xw(BW)
+    l_a = lfirst; l_b = llast; l_rhi = NV*(py_hi + 1) + NV - 1; l_s = cur_slot
     !$omp target teams distribute parallel do default(none) &
-    !$omp shared(LA, LX, ln0, off_ur, b_ur, l_a, l_b, l_rhi) private(l, q, ib, k, j, i, o, rlo, xlo, sc)
+    !$omp shared(LA, LX, ln0, bln0, off_ur, b_ur, l_a, l_b, l_rhi, l_s) private(l, q, ib, i, o, rlo, sc, xw)
     do l = l_a, l_b
       q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
       rlo = NV*ln0(l)
-      xlo = rlo
       o = off_ur(l)
+#:for d in range(1, BW + 1)
+      xw(${d}$) = 0.0d0
+#:endfor
       if (o >= 0) then
-        do k = 0, NV - 1
-          LX(q, rlo - NV + k, ib) = dcmplx(b_ur(o + 2*k + 1), b_ur(o + 2*k + 2))
-        end do
-        xlo = rlo - NV
+#:for k in range(NV)
+        xw(${NV - k}$) = dcmplx(b_ur(o + ${2*k + 1}$), b_ur(o + ${2*k + 2}$))
+        LX(q, rlo - ${NV - k}$, ib) = xw(${NV - k}$)
+#:endfor
       end if
-      do i = rlo, l_rhi
-        sc = 0.0d0
-        do j = max(-BW, xlo - i), -1
-          sc = sc + LA(q, j, i, ib)*LX(q, i + j, ib)
-        end do
-        LX(q, i, ib) = LX(q, i, ib) - sc
+      ! every line of the block steps through the same rows (from the block's
+      ! lowest first row), so that the lanes of a wavefront read one row of LA
+      ! and LX together; a line skips the rows below its own first row (starting
+      ! at its own row, the lanes were up to tens of rows apart and fetched
+      ! ~7x the data)
+      do i = NV*bln0(ib), l_rhi
+        if (i >= rlo) then
+          sc = 0.0d0
+#:for j in range(-BW, 0)
+          sc = sc + LA(q, ${j}$, i, ib, l_s)*xw(${-j}$)
+#:endfor
+          sc = LX(q, i, ib) - sc
+          LX(q, i, ib) = sc
+#:for d in range(BW, 1, -1)
+          xw(${d}$) = xw(${d - 1}$)
+#:endfor
+          xw(1) = sc
+        end if
       end do
     end do
   end subroutine backsubstitute_lines
@@ -893,25 +1739,57 @@ contains
   end subroutine unpack_ghost
 
   ! V on py_lo-1 (where the line reaches below)..top.
+  ! The solution into V, in 8 x 8 (line, row) tiles: a wavefront reads 8 runs
+  ! of 8 consecutive lines of LX (q-fastest; CB is a multiple of 8, so a run
+  ! stays in one block) and writes 8 runs of 8 rows of V (y-fastest).
   subroutine store_lines()
-    integer(C_INT) :: l, q, ib, ix, m, n0, iy, l_nl, l_lo, l_top
+    integer(C_INT) :: l, q, ib, ix, m, n0, iy, l_nl, l_lo, l_top, lb, yb, li, yi
     complex(C_DOUBLE_COMPLEX) :: c
     l_nl = nl; l_lo = py_lo; l_top = py_hi + 1
-    !$omp target teams distribute parallel do default(none) shared(V, LX, lix, lm, ln0, iy0, l_nl, l_lo, l_top) &
-    !$omp private(l, q, ib, ix, m, n0, iy, c)
-    do l = 1, l_nl
-      q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
-      ix = lix(l); m = lm(l)
-      n0 = ln0(l)
-      if (iy0(m) <= l_lo - 1) n0 = l_lo - 1
-      do iy = n0, l_top
-        V(iy, m, ix, 1) = LX(q, NV*iy + PU, ib)
-        c = LX(q, NV*iy + PV, ib)
-        V(iy, m, ix, 2) = dcmplx(dimag(c), -dreal(c))       ! -i*c
-        V(iy, m, ix, 3) = LX(q, NV*iy + PW, ib)
+    !$omp target teams distribute parallel do collapse(4) default(none) &
+    !$omp shared(V, LX, lix, lm, ln0, iy0, l_nl, l_lo, l_top) &
+    !$omp private(l, q, ib, ix, m, n0, iy, c, lb, yb, li, yi)
+    do lb = 0, (l_nl - 1)/8
+      do yb = 0, (l_top - l_lo + 1)/8
+        do yi = 0, 7
+          do li = 0, 7
+            l = lb*8 + li + 1
+            iy = l_lo - 1 + yb*8 + yi
+            if (l > l_nl .or. iy > l_top) cycle
+            q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+            ix = lix(l); m = lm(l)
+            n0 = ln0(l)
+            if (iy0(m) <= l_lo - 1) n0 = l_lo - 1
+            if (iy < n0) cycle
+            V(iy, m, ix, 1) = LX(q, NV*iy + PU, ib)
+            c = LX(q, NV*iy + PV, ib)
+            V(iy, m, ix, 2) = dcmplx(dimag(c), -dreal(c))       ! -i*c
+            V(iy, m, ix, 3) = LX(q, NV*iy + PW, ib)
+          end do
+        end do
       end do
     end do
   end subroutine store_lines
+
+  ! The pressure of the solution into pipe_p, rows as store_lines.
+  subroutine store_pressure()
+    integer(C_INT) :: l, q, ib, ix, m, n0, iy, l_nl, l_lo, l_top
+    complex(C_DOUBLE_COMPLEX) :: c
+    l_nl = nl; l_lo = py_lo; l_top = py_hi + 1
+    !$omp target teams distribute parallel do collapse(2) default(none) &
+    !$omp shared(pipe_p, LX, lix, lm, ln0, iy0, l_nl, l_lo, l_top) private(l, q, ib, ix, m, n0, iy, c)
+    do l = 1, l_nl
+      do iy = l_lo - 1, l_top
+        q = mod(l - 1, CB) + 1; ib = (l - 1)/CB
+        ix = lix(l); m = lm(l)
+        n0 = ln0(l)
+        if (iy0(m) <= l_lo - 1) n0 = l_lo - 1
+        if (iy < n0) cycle
+        c = LX(q, NV*iy + PP, ib)
+        pipe_p(iy, m, ix) = 0.5d0*dcmplx(dimag(c), -dreal(c))       ! -i*c/2
+      end do
+    end do
+  end subroutine store_pressure
 
   ! LeftLUDivStep1: x(rlo..rhi-NV) from the wall down (x(rhi-NV+1..rhi) known).
   subroutine ldiv_step1(A, x, rlo, rhi)

@@ -49,7 +49,7 @@ Thirteen code commits, each independently verified against the full gate.
 
 - **The `start`/`_continue` duplication is settled** (four commits, below).
 
-- **The convvelo MPI-IO writer is out.** `src/channel/io/convvelo_io.f90` holds the
+- **The convvelo MPI-IO writer is out.** `src/common/io/convvelo_io.f90` holds the
   raw-statistics writer, the profile write, the field averaging and the
   `.fields` layout file, taking its state as arguments rather than `use`ing
   convvelo -- the shape `restart_io` already had. `convvelo.fypp` 1127 -> 913

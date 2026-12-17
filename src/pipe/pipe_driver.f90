@@ -9,8 +9,11 @@
 !
 ! outstats writes one line of Runtime.dat per step (time, wall shear
 ! -d1n.umean(ny-2:ny), centreline velocity, flow rate, kinetic energy of the
-! fluctuations, CFL*deltat, deltat), adapts deltat when cflmax is set, and
-! writes vfield<n>.dat whenever time crosses a multiple of dt_field.
+! fluctuations, CFL*deltat, deltat; with the scalar also theta_w, the mean wall
+! value, theta_b, the mixing-cup value integral(<u theta> r dr)/integral(<u> r dr),
+! and Nu = 2 R q_w/(theta_w - theta_b) with q_w = d theta/dr at the wall),
+! adapts deltat when cflmax is set, and writes vfield<n>.dat (and sfield<n>.dat)
+! whenever time crosses a multiple of dt_field.
 !
 ! CHANNEL_PIPE_TIMING=1 prints the mean wall time per step of each stage from
 ! the third step on (maximum over the ranks) at the end.
@@ -29,7 +32,12 @@ module pipe_driver
   use pipe_io
   use pipe_linsolve
   use pipe_flowrate
+  use pipe_tsolve
   use pipe_rhs
+  use convvelo_stcorr, only: configure_stcorr
+  use pipe_convvelo_ops, only: pipe_cv_init, pipe_cv_free
+  use pipe_convvelo, only: configure_convvelo_values, init_convvelo_runtime, advance_convvelo_runtime, &
+                           finalize_convvelo_runtime, convvelo_enabled
   use mpi_transpose, only: init_MPI, free_MPI
   use env_options, only: env_int, env_text
   use ffts
@@ -46,6 +54,7 @@ module pipe_driver
   integer, parameter :: NT = 5
   real(C_DOUBLE), save :: tstage(NT) = 0.0d0
   integer, save :: nsteps = 0, ntimed = 0
+  real(C_DOUBLE), save :: dt_band = -1.0d0   ! CHANNEL_PIPE_DT_BAND, read at the first outstats
   character(len=9), parameter :: tname(NT) = ['outstats ', 'buildrhs ', 'linsolve ', 'flowrate ', 'step     ']
 
 contains
@@ -87,7 +96,7 @@ contains
     if (iproc == 0 .and. npy_env > 1) print '(a,a,a,*(1x,i0))', ' y split ', trim(ysplit), ': first rows', yfirst
     call init_MPI(nx + 1, nz, ny, nzd, nPhi, overlapping, npy_env, y_first_rows=yfirst)
     call pipe_set_ownership()
-    allocate (V(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 1:3))
+    allocate (V(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 1:3 + nPhi))
     V = 0
     call pipe_setup_derivatives()
     call pipe_set_rinv()
@@ -103,7 +112,21 @@ contains
       end do
     end if
     if (has_average) V(:, 0, 0, 1) = V(:, 0, 0, 1) - u_conv
+    if (pipe_scalar) call scalar_start(deck, restart)
     flowx = 0.0d0
+
+    ! the convection-velocity statistics (t_start defaults to the start time)
+    call configure_convvelo_values(deck%cv_dt_compute > 0, deck%cv_mode, deck%cv_direct, &
+                                   merge(time, deck%cv_t_start, deck%cv_t_start == -huge(1.0d0)), &
+                                   deck%cv_dt_compute, deck%cv_dt_write)
+    if (convvelo_enabled) then
+      ! the space-time correlation (off without convvelo_stcorr_planes); t_start defaults to convvelo's
+      call configure_stcorr(deck%cv_stcorr_planes, deck%cv_stcorr_lags, deck%cv_stcorr_dt, &
+                            merge(merge(time, deck%cv_t_start, deck%cv_t_start == -huge(1.0d0)), &
+                                  deck%cv_stcorr_t_start, deck%cv_stcorr_t_start == -huge(1.0d0)), ni)
+      call pipe_cv_init()
+      call init_convvelo_runtime()
+    end if
 
     if (has_terminal) then
       write (*, '(A,I0,A,I0)') 'nproc=', nproc, char(9)//'npxz=', npxz
@@ -112,6 +135,11 @@ contains
       write (*, '(A,G0.6,A,G0.6,A,G0.6,A,G0.6,A,G0.6)') 'deltat=', deltat, char(9)//'cflmax=', cflmax, &
         char(9)//'t_max=', t_max, char(9)//'dt_field=', dt_field, char(9)//'u_conv=', u_conv
       write (*, '(A,I0,A,I0)') 'nxd=', nxd, char(9)//'nzd(wall)=', nzd
+      if (pipe_scalar) write (*, '(A,G0.6,A,G0.6,A,A,A,G0.6)') 'Pr=', ni/th_kappa, char(9)//'ri=', th_ri, &
+        char(9)//'tbc=', merge('flux       ', 'temperature', th_flux), char(9)//merge('qw=', 'tw=', th_flux), &
+        merge(th_qw, th_tw, th_flux)
+      if (pipe_scalar .and. th_flux .and. th_qshape == QSHAPE_HALFSINE) &
+        write (*, '(A)') 'qshape=halfsine (wall flux qw pi sin(phi) on 0 < phi < pi)'
       open (newunit=runtime_unit, file='Runtime.dat', status='replace', action='write')
       runtime_open = .true.
     end if
@@ -136,11 +164,14 @@ contains
         call pipe_buildrhs(k)
         t(1) = MPI_Wtime()
         call pipe_linsolve_run(pipe_rk_implicit(k))
+        call pipe_tsolve_run(pipe_rk_implicit(k))
         t(2) = MPI_Wtime()
         call pipe_correct_flowrate()
         t(3) = MPI_Wtime()
         acc(2:4) = acc(2:4) + (t(1:3) - t(0:2))
       end do
+      ! the statistics of the new time level (V and the pressure of its last solve)
+      if (convvelo_enabled) call advance_convvelo_runtime()
       acc(5) = MPI_Wtime() - t0
       if (nsteps == 2) call pipe_solve_timing_reset()
       if (nsteps >= 3) then
@@ -169,52 +200,66 @@ contains
   subroutine pipe_finalize()
     integer :: ierr
     call print_timing()
+    if (convvelo_enabled) then
+      call finalize_convvelo_runtime()
+      call pipe_cv_free()
+    end if
     if (runtime_open) close (runtime_unit)
     runtime_open = .false.
     call pipe_rhs_free()
     call pipe_linsolve_free()
+    call pipe_tsolve_free()
     call MPI_Finalize(ierr)
   end subroutine pipe_finalize
 
   ! The energy per radius and the mean profile come from the device; V is
   ! copied to the host only when a field is written.
   subroutine outstats()
-    real(C_DOUBLE), allocatable :: slice_en(:), umean(:), part(:, :)
-    real(C_DOUBLE) :: en, cflm, s, shear
+    real(C_DOUBLE), allocatable :: slice_en(:), umean(:), part(:, :), slice_ut(:), tmean(:), part2(:, :)
+    real(C_DOUBLE) :: en, cflm, s, s2, shear, th_w, th_b, qwall, nu
+    logical :: l_scal
     integer(C_INT) :: iy, ix, iz, lo, hi, l_nx0, l_nxN, l_nz, umax
-    integer :: ierr
-    character(len=64) :: name
-    complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :)
+    integer :: ierr, ios
+    character(len=64) :: name, bandtxt
+    complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :), Gs(:, :, :)
 
-    allocate (slice_en(0:ny), umean(0:ny))
-    slice_en = 0.0d0; umean = 0.0d0
+    allocate (slice_en(0:ny), umean(0:ny), slice_ut(0:ny), tmean(0:ny))
+    slice_en = 0.0d0; umean = 0.0d0; slice_ut = 0.0d0; tmean = 0.0d0
+    l_scal = pipe_scalar
     ! per radius and ix the sum over m, then over ix on the host
     lo = py_lo; hi = min(py_hi, ny - 1)
     l_nx0 = nx0; l_nxN = nxN; l_nz = nz
     if (hi >= lo) then
-      allocate (part(lo:hi, nx0:nxN))
-      !$omp target enter data map(alloc: part)
+      allocate (part(lo:hi, nx0:nxN), part2(lo:hi, nx0:nxN))
+      part2 = 0.0d0
+      !$omp target enter data map(alloc: part, part2)
+      ! part2: the plane mean of u theta (Parseval), mean mode included
       !$omp target teams distribute parallel do collapse(2) default(none) &
-      !$omp shared(V, iy0, part, lo, hi, l_nx0, l_nxN, l_nz) private(iy, ix, iz, s)
+      !$omp shared(V, iy0, part, part2, lo, hi, l_nx0, l_nxN, l_nz, l_scal) private(iy, ix, iz, s, s2)
       do ix = l_nx0, l_nxN
         do iy = lo, hi
-          s = 0.0d0
+          s = 0.0d0; s2 = 0.0d0
           do iz = -l_nz, l_nz
-            if ((ix == 0 .and. iz == 0) .or. iy < iy0(iz)) cycle
+            if (iy < iy0(iz)) cycle
+            if (l_scal) s2 = s2 + (dreal(V(iy, iz, ix, 1))*dreal(V(iy, iz, ix, 4)) &
+                                   + dimag(V(iy, iz, ix, 1))*dimag(V(iy, iz, ix, 4)))*merge(1.0d0, 2.0d0, ix == 0)
+            if (ix == 0 .and. iz == 0) cycle
             s = s + 0.5d0*(dreal(V(iy, iz, ix, 1))**2 + dimag(V(iy, iz, ix, 1))**2 &
                            + dreal(V(iy, iz, ix, 2))**2 + dimag(V(iy, iz, ix, 2))**2 &
                            + dreal(V(iy, iz, ix, 3))**2 + dimag(V(iy, iz, ix, 3))**2) &
                 *merge(1.0d0, 2.0d0, ix == 0)
           end do
           part(iy, ix) = s
+          part2(iy, ix) = s2
         end do
       end do
-      !$omp target update from(part)
-      !$omp target exit data map(delete: part)
+      !$omp target update from(part, part2)
+      !$omp target exit data map(delete: part, part2)
       do iy = lo, hi
         slice_en(iy) = sum(part(iy, :))
+        slice_ut(iy) = sum(part2(iy, :))
       end do
-      deallocate (part)
+      deallocate (part, part2)
     end if
     call MPI_Allreduce(MPI_IN_PLACE, slice_en, ny + 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
     en = pipe_yz_integr(slice_en)
@@ -228,13 +273,54 @@ contains
       end do
     end if
     call MPI_Allreduce(MPI_IN_PLACE, umean, ny + 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
-    if (abs(cflmax) > 1.0d-15) deltat = cflmax/cflm
+    if (pipe_scalar) then
+      if (has_average) then
+        !$omp target update from(V(py_lo:umax, 0, 0, 4))
+        do iy = py_lo, umax
+          tmean(iy) = dreal(V(iy, 0, 0, 4))
+        end do
+      end if
+      call MPI_Allreduce(MPI_IN_PLACE, tmean, ny + 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+      call MPI_Allreduce(MPI_IN_PLACE, slice_ut, ny + 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+      ! the wall row: theta_w u_w = 0, so slice_ut(ny) = 0 is right
+      th_w = tmean(ny)
+      th_b = pipe_yz_integr(slice_ut)/pipe_yz_integr(umean)
+      qwall = d1n(-1)*tmean(ny - 2) + d1n(0)*tmean(ny - 1) + d1n(1)*tmean(ny)
+      nu = 2*qwall/(th_w - th_b)
+    end if
+    if (abs(cflmax) > 1.0d-15) then
+      ! CHANNEL_PIPE_DT_BAND=f (0 < f < 1): deltat is held while CFL*deltat stays
+      ! within [f, 1]*cflmax and then set to the middle of the band, so that the
+      ! kept factorisations of the solve (CHANNEL_PIPE_REUSE=1) stay valid
+      ! between changes.  Default: deltat = cflmax/CFL every step (dns-pipe).
+      if (dt_band < 0) then
+        dt_band = 0.0d0
+        ios = 0
+        if (env_text('CHANNEL_PIPE_DT_BAND', bandtxt)) read (bandtxt, *, iostat=ios) dt_band
+        if (ios /= 0 .or. .not. (dt_band >= 0 .and. dt_band < 1)) then
+          if (has_terminal) print *, 'ERROR: CHANNEL_PIPE_DT_BAND needs 0 <= f < 1'
+          error stop 1
+        end if
+      end if
+      if (dt_band == 0) then
+        deltat = cflmax/cflm
+      else if (cflm*deltat > cflmax .or. cflm*deltat < dt_band*cflmax) then
+        deltat = 0.5d0*(1 + dt_band)*cflmax/cflm
+      end if
+    end if
     if (has_terminal) then
       shear = -(d1n(-1)*umean(ny - 2) + d1n(0)*umean(ny - 1) + d1n(1)*umean(ny))
-      write (runtime_unit, '(7(ES24.16E3))') time, shear, umean(0) + u_conv, flowx, en, cflm*deltat, deltat
+      if (pipe_scalar) then
+        write (runtime_unit, '(7(ES24.16E3),3(1X,ES24.16E3))') time, shear, umean(0) + u_conv, flowx, en, cflm*deltat, deltat, &
+          th_w, th_b, nu
+        write (*, '(F12.6,2X,ES16.9,2X,F10.6,2X,F10.6,2X,ES19.12,2X,F10.6,2X,ES12.5,3(2X,ES13.6))') &
+          time, shear, umean(0) + u_conv, flowx, en, cflm*deltat, deltat, th_w, th_b, nu
+      else
+        write (runtime_unit, '(7(ES24.16E3))') time, shear, umean(0) + u_conv, flowx, en, cflm*deltat, deltat
+        write (*, '(F12.6,2X,ES16.9,2X,F10.6,2X,F10.6,2X,ES19.12,2X,F10.6,2X,ES12.5)') &
+          time, shear, umean(0) + u_conv, flowx, en, cflm*deltat, deltat
+      end if
       flush (runtime_unit)
-      write (*, '(F12.6,2X,ES16.9,2X,F10.6,2X,F10.6,2X,ES19.12,2X,F10.6,2X,ES12.5)') &
-        time, shear, umean(0) + u_conv, flowx, en, cflm*deltat, deltat
     end if
     ! a diverged field (en and cflm are the same on every rank): stop rather than
     ! loop with deltat -> 0 until the time limit
@@ -256,7 +342,58 @@ contains
         write (name, '(A,I0,A)') 'vfield', nfield, '.dat'
         call pipe_write_vfield(trim(name), G, time)
       end if
+      if (pipe_scalar) then
+        allocate (Gs(0:ny, 0:nx, -nz:nz))
+        Gs = 0
+        call pipe_gather_scalar_local(Gs)
+        call MPI_Allreduce(MPI_IN_PLACE, Gs, size(Gs), MPI_DOUBLE_COMPLEX, MPI_SUM, MPI_COMM_WORLD, ierr)
+        if (has_terminal) then
+          write (name, '(A,I0,A)') 'sfield', nfield, '.dat'
+          call pipe_write_sfield(trim(name), Gs, time)
+        end if
+      end if
     end if
   end subroutine outstats
+
+  ! The scalar's start field: scalar_restart_file, else the restart file's name
+  ! with vfield -> sfield if that exists, else the mean profile alone:
+  ! tbc=flux the laminar one, theta = (gamma 2 U_b/kappa) ((r^2 - 1)/4 - (r^4 - 1)/16)
+  ! (theta_w = 0, d theta/dr = qw at the wall), tbc=temperature th_tb inside and th_tw
+  ! at the wall.
+  subroutine scalar_start(deck, restart)
+    type(pipe_deck), intent(in) :: deck
+    character(len=*), intent(in) :: restart
+    character(len=:), allocatable :: sname
+    complex(C_DOUBLE_COMPLEX), allocatable :: Gs(:, :, :)
+    logical :: there
+    integer :: k, iy
+    real(C_DOUBLE) :: r, ub
+    sname = ''
+    if (allocated(deck%scalar_restart_file)) sname = deck%scalar_restart_file
+    if (len(sname) == 0 .and. len(restart) > 0) then
+      k = index(restart, 'vfield', back=.true.)
+      if (k > 0) sname = restart(1:k - 1)//'sfield'//restart(k + 6:)
+    end if
+    there = .false.
+    if (len(sname) > 0) inquire (file=sname, exist=there)
+    if (there) then
+      call pipe_read_sfield(sname, Gs)
+      call pipe_scatter_scalar(Gs)
+      if (has_terminal) print '(2A)', ' scalar from ', sname
+      return
+    end if
+    V(:, :, :, 4) = 0
+    if (.not. has_average) return
+    ub = 2*meanflowx
+    do iy = max(ny0 - 2, 0), min(nyN + 2, ny)
+      r = y(iy)
+      if (th_flux) then
+        V(iy, 0, 0, 4) = th_gamma*2*ub/th_kappa*((r**2 - 1)/4 - (r**4 - 1)/16)
+      else
+        V(iy, 0, 0, 4) = merge(th_tw, th_tb, iy == ny)
+      end if
+    end do
+    if (has_terminal) print '(A)', ' scalar from the mean profile'
+  end subroutine scalar_start
 
 end module pipe_driver

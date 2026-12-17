@@ -4,7 +4,9 @@
 ! (ny0-2:nyN+2, -nz:nz, nx0:nxN, component), components u, v, w:
 !   prhs  the right-hand side of the implicit solve, built by pipe_rhs on the
 !         rows iy0+1..ny-1 (zero on and below iy0), read by pipe_linsolve;
-!   pold  the explicit terms the next substep subtracts (dns-pipe's oldrhs).
+!   pold  the explicit terms the next substep subtracts (dns-pipe's oldrhs),
+!         stored in single precision with CHANNEL_SINGLE (RHS_COMPLEX), as
+!         channel's oldrhs/newrhs.
 ! Declarations only and no `use` (see ff_state).
 module pipe_fields
 
@@ -12,6 +14,7 @@ module pipe_fields
 
   implicit none
 
-  complex(C_DOUBLE_COMPLEX), allocatable, target, save :: prhs(:, :, :, :), pold(:, :, :, :)
+  complex(C_DOUBLE_COMPLEX), allocatable, target, save :: prhs(:, :, :, :)
+  RHS_COMPLEX, allocatable, target, save :: pold(:, :, :, :)
 
 end module pipe_fields

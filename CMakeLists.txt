@@ -83,6 +83,7 @@ endif()
 set(FF_FYPP_INCLUDE_DIRS
     "${FF_SOURCE_DIR}/channel/physics"
     "${FF_SOURCE_DIR}/channel/numerics"
+    "${FF_SOURCE_DIR}/common/io"
     "${FF_SOURCE_DIR}/channel/io"
     "${FF_SOURCE_DIR}/channel/linsolve")
 
@@ -165,6 +166,10 @@ add_library(ff_common
     # communication
     ${FF_SOURCE_DIR}/common/gpu/y_pipeline_nccl.f90
     ${FF_SOURCE_DIR}/common/mpi/mpi_transpose.f90
+    # common/io/ -- the deck parser and the convvelo file format, shared by both geometries
+    ${FF_SOURCE_DIR}/common/io/config.f90
+    ${FF_SOURCE_DIR}/common/io/convvelo_io.f90
+    ${FF_SOURCE_DIR}/common/io/convvelo_stcorr.f90
     # expanded from .fypp: byte_workspace, ffts
     ${COMMON_GENERATED_SOURCES}
     # the round trip and its products
@@ -181,11 +186,8 @@ add_library(ff_channel
     # wall-normal solvers and decomposition choice
     ${FF_SOURCE_DIR}/channel/linsolve/y_schur_solver.f90
     ${FF_SOURCE_DIR}/channel/run/mpi_autotune.f90
-    # channel/io/ -- the deck, restart files, convvelo output
-    ${FF_SOURCE_DIR}/channel/io/config.f90
+    # channel/io/ -- restart files
     ${FF_SOURCE_DIR}/channel/io/restart_io.f90
-    ${FF_SOURCE_DIR}/channel/io/convvelo_io.f90
-    ${FF_SOURCE_DIR}/channel/io/convvelo_stcorr.f90
     # everything else expanded from .fypp
     ${CHANNEL_GENERATED_SOURCES}
     # channel/run/
@@ -207,6 +209,7 @@ option(CHANNEL_BUILD_PIPE "Build the pipe target (src/pipe)" ${_pipe_default})
 if(CHANNEL_BUILD_PIPE)
     ff_fypp_generate(PIPE_GENERATED_SOURCES
         ${FF_SOURCE_DIR}/pipe/pipe_linsolve.fypp
+        ${FF_SOURCE_DIR}/pipe/pipe_convvelo.fypp
     )
     add_library(ff_pipe
         ${FF_SOURCE_DIR}/pipe/pipe_grid.f90
@@ -215,7 +218,9 @@ if(CHANNEL_BUILD_PIPE)
         ${FF_SOURCE_DIR}/pipe/pipe_io.f90
         ${PIPE_GENERATED_SOURCES}
         ${FF_SOURCE_DIR}/pipe/pipe_flowrate.f90
+        ${FF_SOURCE_DIR}/pipe/pipe_tsolve.f90
         ${FF_SOURCE_DIR}/pipe/pipe_rhs.f90
+        ${FF_SOURCE_DIR}/pipe/pipe_convvelo_ops.f90
         ${FF_SOURCE_DIR}/pipe/pipe_driver.f90
     )
     target_link_libraries(ff_pipe PUBLIC ff_common)

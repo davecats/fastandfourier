@@ -1,0 +1,10 @@
+nx=4	ny=40	nz=16
+alpha0=1
+htcoef = 1.2
+Re=2000
+meanflowx=0.25
+u_conv=0.0
+deltat=0.05	t_max=40.5
+dt_field=10	time_from_restart=no
+restart_file=init.dat
+Pr=0.005	ri=0	tbc=flux	qw=-0.5	qshape=halfsine

@@ -1,0 +1,11 @@
+nx=8	ny=40	nz=16
+alpha0=1.0
+htcoef = 1.2
+Re=2000
+meanflowx=0.25
+u_conv=0.0
+deltat=0.002	t_max=0.402
+dt_field=0.4	time_from_restart=no
+Pr=0.71	ri=-0.05	tbc=flux	qw=-0.5
+convvelo_dt_compute=0.4	convvelo_t_start=0
+restart_file=init.dat

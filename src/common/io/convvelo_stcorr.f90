@@ -37,7 +37,7 @@ module convvelo_stcorr
 
   use, intrinsic :: iso_c_binding
   use ff_grid, only: nx, ny, nz, nPhi, nx0, nxN, ny0, nyN, iproc, alfa0, beta0, y
-  use channel_setup, only: V
+  use ff_state, only: V
   use mpi_f08
 
   implicit none

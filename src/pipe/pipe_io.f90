@@ -8,6 +8,9 @@
 !   complex128 (u, v, w).
 ! Row 0 is not stored: the reader rebuilds it from the axis closure.
 !
+! The scalar theta (sfield*.dat) has the same header, y and iy0, then for
+! iy = 0..ny (the axis row included), ix, iz as above: complex128 theta.
+!
 ! Fields are exchanged through a global array G(0:ny, 0:nx, -nz:nz, 3) that
 ! every rank holds, from which it copies its own part of V.  That is simple and
 ! enough for tests and modest sizes; the ragged layout makes an MPI-IO view
@@ -24,7 +27,8 @@ module pipe_io
   private
 
   public :: pipe_read_vfield, pipe_write_vfield, pipe_scatter, pipe_gather_local, &
-            pipe_axis_rows, PIPE_HEADER_BYTES
+            pipe_axis_rows, PIPE_HEADER_BYTES, pipe_read_sfield, pipe_write_sfield, &
+            pipe_scatter_scalar, pipe_gather_scalar_local
 
   integer, parameter :: PIPE_HEADER_BYTES = 1024
 
@@ -94,24 +98,9 @@ contains
     complex(C_DOUBLE_COMPLEX), intent(in) :: G(0:, 0:, -nz:, :)
     real(C_DOUBLE), intent(in) :: t
     character(len=PIPE_HEADER_BYTES) :: head
-    character(len=512) :: line
-    integer :: u, iy, ix, iz, k
+    integer :: u, iy, ix, iz
 
-    write (line, '(A,I0,A,I0,A,I0,A)') 'nx=', nx, char(9)//'ny=', ny, char(9)//'nz=', nz, new_line('a')
-    head = trim(line)
-    write (line, '(4A)') 'alpha0=', g6(alfa0), char(9)//'htcoef=', g6(a)
-    write (line, '(4A)') trim(line), char(9)//'Re=', g6(1.0d0/ni), new_line('a')
-    k = len_trim(head); head(k + 1:) = trim(line)
-    if (abs(meanpx) > 0.0d0) then
-      line = 'meanpx='//g6(meanpx)//new_line('a')
-    else
-      line = 'meanflowx='//g6(meanflowx)//new_line('a')
-    end if
-    k = len_trim(head); head(k + 1:) = trim(line)
-    line = 'u_conv='//g6(u_conv)//new_line('a')//'time='//g6(t)//new_line('a')
-    k = len_trim(head); head(k + 1:) = trim(line)
-    k = len_trim(head)
-    head(k + 1:) = repeat(new_line('a'), PIPE_HEADER_BYTES - k)
+    head = field_header(t)
     open (newunit=u, file=filename, access='stream', form='unformatted', status='replace', action='write')
     write (u) head, y(0:ny), iy0(0:nz)
     do iy = 1, ny
@@ -223,5 +212,112 @@ contains
       end do
     end do
   end subroutine pipe_axis_rows
+
+  ! The text header of a field file at time t, padded to PIPE_HEADER_BYTES.
+  function field_header(t) result(head)
+    real(C_DOUBLE), intent(in) :: t
+    character(len=PIPE_HEADER_BYTES) :: head
+    character(len=512) :: line
+    integer :: k
+    write (line, '(A,I0,A,I0,A,I0,A)') 'nx=', nx, char(9)//'ny=', ny, char(9)//'nz=', nz, new_line('a')
+    head = trim(line)
+    write (line, '(4A)') 'alpha0=', g6(alfa0), char(9)//'htcoef=', g6(a)
+    write (line, '(4A)') trim(line), char(9)//'Re=', g6(1.0d0/ni), new_line('a')
+    k = len_trim(head); head(k + 1:) = trim(line)
+    if (abs(meanpx) > 0.0d0) then
+      line = 'meanpx='//g6(meanpx)//new_line('a')
+    else
+      line = 'meanflowx='//g6(meanflowx)//new_line('a')
+    end if
+    k = len_trim(head); head(k + 1:) = trim(line)
+    line = 'u_conv='//g6(u_conv)//new_line('a')//'time='//g6(t)//new_line('a')
+    k = len_trim(head); head(k + 1:) = trim(line)
+    k = len_trim(head)
+    head(k + 1:) = repeat(new_line('a'), PIPE_HEADER_BYTES - k)
+  end function field_header
+
+  ! Writes the global scalar field Gs(0:ny, 0:nx, -nz:nz).  Rank 0 only.
+  subroutine pipe_write_sfield(filename, Gs, t)
+    character(len=*), intent(in) :: filename
+    complex(C_DOUBLE_COMPLEX), intent(in) :: Gs(0:, 0:, -nz:)
+    real(C_DOUBLE), intent(in) :: t
+    integer :: u, iy, ix, iz
+    open (newunit=u, file=filename, access='stream', form='unformatted', status='replace', action='write')
+    write (u) field_header(t), y(0:ny), iy0(0:nz)
+    do iy = 0, ny
+      do ix = 0, nx
+        do iz = -nz, nz
+          if (iy < iy0(iz)) cycle
+          write (u) Gs(iy, ix, iz)
+        end do
+      end do
+    end do
+    close (u)
+  end subroutine pipe_write_sfield
+
+  ! Reads a scalar field file into Gs (allocated here); the grid must be the run's.
+  subroutine pipe_read_sfield(filename, Gs)
+    character(len=*), intent(in) :: filename
+    complex(C_DOUBLE_COMPLEX), allocatable, intent(out) :: Gs(:, :, :)
+    character(len=PIPE_HEADER_BYTES) :: head
+    character(len=:), allocatable :: text, s
+    integer :: u, iy, ix, iz
+    integer(C_INT) :: f_nx, f_ny, f_nz, f_iy0(0:nz)
+    real(C_DOUBLE) :: f_y(0:ny)
+    logical :: found
+    open (newunit=u, file=filename, access='stream', form='unformatted', status='old', action='read')
+    read (u, pos=1) head
+    text = normalize_deck(head)
+    s = deck_value(text, 'nx', found); read (s, *) f_nx
+    s = deck_value(text, 'ny', found); read (s, *) f_ny
+    s = deck_value(text, 'nz', found); read (s, *) f_nz
+    if (f_nx /= nx .or. f_ny /= ny .or. f_nz /= nz) then
+      print *, 'ERROR: ', trim(filename), ' is ', f_nx, f_ny, f_nz, ', the deck says ', nx, ny, nz
+      error stop 1
+    end if
+    read (u, pos=PIPE_HEADER_BYTES + 1) f_y, f_iy0
+    if (any(f_y /= y(0:ny)) .or. any(f_iy0 /= iy0(0:nz))) then
+      print *, 'ERROR: the grid of ', trim(filename), ' differs from the run''s'
+      error stop 1
+    end if
+    allocate (Gs(0:ny, 0:nx, -nz:nz))
+    Gs = 0
+    do iy = 0, ny
+      do ix = 0, nx
+        do iz = -nz, nz
+          if (iy < iy0(iz)) cycle
+          read (u) Gs(iy, ix, iz)
+        end do
+      end do
+    end do
+    close (u)
+  end subroutine pipe_read_sfield
+
+  ! This rank's part of the scalar (V(:, :, :, 4)) from the global field.
+  subroutine pipe_scatter_scalar(Gs)
+    complex(C_DOUBLE_COMPLEX), intent(in) :: Gs(0:, 0:, -nz:)
+    integer :: iy, ix, iz
+    V(:, :, :, 4) = 0
+    do ix = nx0, nxN
+      do iz = -nz, nz
+        do iy = max(ny0 - 2, iy0(iz)), min(nyN + 2, ny)
+          V(iy, iz, ix, 4) = Gs(iy, ix, iz)
+        end do
+      end do
+    end do
+  end subroutine pipe_scatter_scalar
+
+  ! The own rows of the scalar into a global field (as pipe_gather_local).
+  subroutine pipe_gather_scalar_local(Gs)
+    complex(C_DOUBLE_COMPLEX), intent(inout) :: Gs(0:, 0:, -nz:)
+    integer :: iy, ix, iz
+    do ix = nx0, nxN
+      do iz = -nz, nz
+        do iy = max(py_lo, iy0(iz)), merge(ny, py_hi, py_last)
+          Gs(iy, ix, iz) = V(iy, iz, ix, 4)
+        end do
+      end do
+    end do
+  end subroutine pipe_gather_scalar_local
 
 end module pipe_io

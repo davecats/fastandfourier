@@ -20,6 +20,8 @@ module pipe_setup
   implicit none
   private
 
+  integer(C_INT), parameter :: FFT_REF = 0, FFT_SMOOTH = 1, FFT_POW2 = 2
+
   public :: pipe_deck, read_cyl_in, deck_value, normalize_deck, fft_fit, pipe_default_grid, &
             pipe_transform_sizes, pipe_setup_derivatives, pipe_set_rinv, pipe_set_ownership, &
             pipe_ysplit_rows
@@ -28,7 +30,19 @@ module pipe_setup
   ! (ni, meanpx, meanflowx, deltat, cflmax, t_max, dt_field, time_from_restart).
   type :: pipe_deck
     character(len=:), allocatable :: restart_file
+    ! theta's start field (sfield*.dat); default: restart_file with vfield -> sfield
+    character(len=:), allocatable :: scalar_restart_file
     logical :: flow_given = .false.    ! meanflowx rather than meanpx
+    ! the convection-velocity statistics (channel's [convvelo] section as
+    ! convvelo_<key>; on with convvelo_dt_compute > 0)
+    real(C_DOUBLE) :: cv_dt_compute = -1.0d0, cv_t_start = -huge(1.0d0), cv_dt_write = -1.0d0
+    character(len=:), allocatable :: cv_mode
+    logical :: cv_direct = .false.
+    ! the space-time correlation on chosen planes (convvelo_stcorr): rows as a
+    ! comma separated list, on when given
+    character(len=:), allocatable :: cv_stcorr_planes
+    integer(C_INT) :: cv_stcorr_lags = 128
+    real(C_DOUBLE) :: cv_stcorr_dt = -1.0d0, cv_stcorr_t_start = -huge(1.0d0)
   end type pipe_deck
 
 contains
@@ -139,7 +153,68 @@ contains
       time_from_restart = f .and. (s == 'yes' .or. s == 'YES' .or. s == 'true' .or. s == 'TRUE' .or. s == 'T')
     end block v_tfr
     deck%restart_file = deck_value(text, 'restart_file', f)
-    nPhi = 0
+    deck%scalar_restart_file = deck_value(text, 'scalar_restart_file', f)
+    ! the active scalar: Pr switches it on, the rest is optional
+    nPhi = 0; pipe_scalar = .false.
+    v_scalar: block
+      character(len=:), allocatable :: s
+      real(C_DOUBLE) :: pr
+      s = deck_value(text, 'Pr', f)
+      if (.not. f) exit v_scalar
+      read (s, *) pr
+      nPhi = 1; pipe_scalar = .true.
+      th_kappa = ni/pr
+      th_ri = 0.0d0; th_qw = 0.0d0; th_tw = 0.0d0; th_tb = 0.0d0; th_gamma = 0.0d0
+      s = deck_value(text, 'ri', f); if (f) read (s, *) th_ri
+      s = deck_value(text, 'tbc', f)
+      if (.not. f) s = 'flux'
+      select case (s)
+      case ('flux'); th_flux = .true.
+      case ('temperature'); th_flux = .false.
+      case default
+        print *, 'ERROR: '//trim(filename)//': tbc='//s//' (flux or temperature)'
+        error stop 1
+      end select
+      if (th_flux) then
+        th_qw = rval('qw')
+        if (.not. deck%flow_given .or. abs(meanflowx) < 1.0d-10) then
+          print *, 'ERROR: '//trim(filename)//': tbc=flux needs meanflowx (the sink balances the wall flux)'
+          error stop 1
+        end if
+        th_gamma = th_kappa*th_qw/meanflowx
+        s = deck_value(text, 'qshape', f)
+        if (.not. f) s = 'uniform'
+        select case (s)
+        case ('uniform'); th_qshape = QSHAPE_UNIFORM
+        case ('halfsine'); th_qshape = QSHAPE_HALFSINE
+        case default
+          print *, 'ERROR: '//trim(filename)//': qshape='//s//' (uniform or halfsine)'
+          error stop 1
+        end select
+      else
+        th_tw = rval('tw')
+        s = deck_value(text, 'tb', f); if (f) read (s, *) th_tb
+      end if
+      if (abs(u_conv) > 0.0d0) then
+        print *, 'ERROR: '//trim(filename)//': the scalar needs u_conv=0'
+        error stop 1
+      end if
+    end block v_scalar
+
+    v_convvelo: block
+      character(len=:), allocatable :: s
+      s = deck_value(text, 'convvelo_dt_compute', f); if (f) read (s, *) deck%cv_dt_compute
+      s = deck_value(text, 'convvelo_t_start', f); if (f) read (s, *) deck%cv_t_start
+      s = deck_value(text, 'convvelo_dt_write', f); if (f) read (s, *) deck%cv_dt_write
+      deck%cv_mode = deck_value(text, 'convvelo_output_mode', f)
+      if (.not. f) deck%cv_mode = 'full'
+      s = deck_value(text, 'convvelo_direct', f)
+      deck%cv_direct = f .and. (s == 'yes' .or. s == 'YES' .or. s == 'true' .or. s == 'TRUE' .or. s == 'T')
+      deck%cv_stcorr_planes = deck_value(text, 'convvelo_stcorr_planes', f)
+      s = deck_value(text, 'convvelo_stcorr_lags', f); if (f) read (s, *) deck%cv_stcorr_lags
+      s = deck_value(text, 'convvelo_stcorr_dt', f); if (f) read (s, *) deck%cv_stcorr_dt
+      s = deck_value(text, 'convvelo_stcorr_t_start', f); if (f) read (s, *) deck%cv_stcorr_t_start
+    end block v_convvelo
 
   contains
 
@@ -169,9 +244,10 @@ contains
 
   end subroutine read_cyl_in
 
-  ! dns-pipe's FFTfit: at least 8, and 2^k or 3*2^k.
-  logical function fft_fit(n_in)
-    integer(C_INT), intent(in) :: n_in
+  ! A transform size: at least 8, and per sizes (CHANNEL_PIPE_FFT):
+  ! FFT_REF 2^k or 3*2^k (dns-pipe's FFTfit), FFT_SMOOTH 2^a 3^b 5^c, FFT_POW2 2^k.
+  logical function fft_fit(n_in, sizes)
+    integer(C_INT), intent(in) :: n_in, sizes
     integer(C_INT) :: n
     n = n_in
     if (n < 8) then
@@ -181,7 +257,20 @@ contains
     do while (mod(n, 2) == 0)
       n = n/2
     end do
-    fft_fit = (n == 1 .or. n == 3)
+    select case (sizes)
+    case (FFT_SMOOTH)
+      do while (mod(n, 3) == 0)
+        n = n/3
+      end do
+      do while (mod(n, 5) == 0)
+        n = n/5
+      end do
+      fft_fit = n == 1
+    case (FFT_POW2)
+      fft_fit = n == 1
+    case default
+      fft_fit = (n == 1 .or. n == 3)
+    end select
   end function fft_fit
 
   ! The grid of a run without restart file: y(i) = tanh(htcoef i/ny)/tanh(htcoef)
@@ -219,15 +308,39 @@ contains
     y(ny + 1) = 2.0d0*y(ny) - y(ny - 1)
   end subroutine pipe_ghost_rows
 
-  ! nxd (axial) and the azimuthal sizes nzdy(iy), as pipedata.cpl:
-  ! nxd = 3 nx/2 - 1 and nzdy = 3 M(iy) - 1, each raised to the next fft_fit
-  ! size, with M(iy) the largest mode present at radius iy.  nzd = max nzdy.
+  ! nxd (axial) and the azimuthal sizes nzdy(iy), with M(iy) the largest mode
+  ! present at radius iy; nzd = max nzdy.  CHANNEL_PIPE_FFT:
+  !   ref     as pipedata.cpl: nxd >= 3 nx/2, nzdy >= 3 M, raised to 2^k or 3*2^k.
+  !           Not quite alias-free when the minimum itself fits (2 nxd = 3 nx:
+  !           mode 2 nx falls on -nx; nzdy = 3 M: mode 2 M on -M).  The tests
+  !           against dns-pipe's output use it.
+  !   smooth  (default) the alias-free minimum 2 nxd >= 3 nx + 1, nzdy >= 3 M + 1,
+  !           raised to 2^a 3^b 5^c.  At Re_tau 550 (nx = nz = 384): nxd 600 and
+  !           nzd 1200 instead of 768 and 1536.
+  !   pow2    the alias-free minimum raised to 2^k (a check: smooth and pow2 give
+  !           the same products to round-off).
   subroutine pipe_transform_sizes()
-    integer(C_INT) :: iy, m
-    nxd = 3*nx/2 - 1
+    integer(C_INT) :: iy, m, sizes, extra
+    character(len=64) :: mode
+    sizes = FFT_SMOOTH
+    if (env_text('CHANNEL_PIPE_FFT', mode)) then
+      select case (trim(mode))
+      case ('smooth')
+      case ('ref')
+        sizes = FFT_REF
+      case ('pow2')
+        sizes = FFT_POW2
+      case default
+        print *, 'ERROR: CHANNEL_PIPE_FFT = "', trim(mode), '": smooth, ref or pow2'
+        error stop 1
+      end select
+    end if
+    extra = merge(0, 1, sizes == FFT_REF)
+    ! the first candidate is the minimum: nxd = 3 nx/2 (ref), ceil((3 nx + 1)/2)
+    nxd = (3*nx + 2*extra)/2 - 1
     do
       nxd = nxd + 1
-      if (fft_fit(nxd)) exit
+      if (fft_fit(nxd, sizes)) exit
     end do
     if (allocated(nzdy)) deallocate (nzdy)
     if (allocated(mmaxy)) deallocate (mmaxy)
@@ -240,10 +353,10 @@ contains
         if (iy >= iy0(m)) exit
       end do
       mmaxy(iy) = m
-      nzdy(iy) = 3*m - 1
+      nzdy(iy) = 3*m - 1 + extra
       do
         nzdy(iy) = nzdy(iy) + 1
-        if (fft_fit(nzdy(iy))) exit
+        if (fft_fit(nzdy(iy), sizes)) exit
       end do
     end do
     nzdy(-1) = nzdy(0); nzdy(ny + 1) = nzdy(ny)

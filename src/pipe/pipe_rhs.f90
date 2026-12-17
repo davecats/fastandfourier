@@ -48,7 +48,7 @@ module pipe_rhs
   use pipe_grid
   use pipe_fields
   use spectral_products, only: rhs_stash, spectral_products_allocate
-  use ff_transforms, only: transform_to_physical, transform_back_and_build_rhs
+  use ff_transforms, only: transform_to_physical, transform_back_and_build_rhs, vvdz_to_real_x, real_x_to_vvdz
   use ffts
   use fft_kinds, only: fk
   use env_options, only: env_flag, env_text
@@ -60,6 +60,7 @@ module pipe_rhs
   private
 
   public :: pipe_rhs_init, pipe_buildrhs, pipe_rhs_free, pipe_rk_implicit, pipe_start_cfl
+  public :: pipe_component_product
   public :: pipe_pold_to_device, pipe_pold_from_device, pipe_V_to_device, pipe_V_from_device, pipe_prhs_from_device
 
   real(C_DOUBLE), parameter :: PI = 3.141592653589793238462643383279502884d0
@@ -103,7 +104,7 @@ contains
 #endif
     if (allocated(prhs)) deallocate (prhs)
     if (allocated(pold)) deallocate (pold)
-    allocate (prhs(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 3), pold(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 3))
+    allocate (prhs(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 3 + nPhi), pold(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN, 3 + nPhi))
     prhs = 0; pold = 0
     if (.not. allocated(rhs_stash)) call spectral_products_allocate()
     factor = 1.0d0/(2.0d0*nxd*nzd)
@@ -433,10 +434,12 @@ contains
       allocate (cflpart(4, nzB, lo:hi))
       !$omp target enter data map(alloc: cflpart)
     end if
-    ! the maxima per radius and z point, then per radius over z
-    !$omp target teams distribute parallel do collapse(2) default(none) &
+    ! the maxima per radius and z point, then per radius over z: one team per
+    ! (radius, z point), its threads along x, so that neighbouring lanes read
+    ! neighbouring words of rVVdx
+    !$omp target teams distribute collapse(2) default(none) &
     !$omp shared(rVVdx, nzdy, y, dx, cflpart, l_nz0, l_nzB, l_nxd, lo, hi) &
-    !$omp private(i, j, k, mu, mv, mw, mp, au, av, aw, dyl, dzl, rad)
+    !$omp private(i, j, mu, mv, mw, mp, dyl, dzl, rad)
     do i = lo, hi
       do j = 1, l_nzB
         dyl = y(i + 1) - y(i)
@@ -444,6 +447,8 @@ contains
         rad = 0.5d0*(y(i + 1) + y(i))
         mu = 0.0d0; mv = 0.0d0; mw = 0.0d0; mp = 0.0d0
         if (l_nz0 + j - 1 < nzdy(i)) then
+          !$omp parallel do default(none) shared(rVVdx, i, j, l_nxd, dx, dyl, dzl, rad) private(k, au, av, aw) &
+          !$omp reduction(max:mu, mv, mw, mp)
           do k = 2, 2*l_nxd, 2
             au = abs(real(rVVdx(k, j, i, 1), C_DOUBLE))
             av = abs(real(rVVdx(k, j, i, 2), C_DOUBLE))
@@ -533,28 +538,101 @@ contains
   ! then to physical space in z.
   subroutine pipe_assemble(m, to)
     integer(C_INT), intent(in) :: m, to
-    integer(C_INT) :: i, j, k, n, mm, iz, y_first, y_last, l_nxB, l_nzd, l_nx0, l_m, l_to
+    integer(C_INT) :: i, j, k, n, mm, iz, y_first, y_last, l_nxB, l_nzd, l_nx0, l_nxN, l_nz, l_m, l_to
+    integer(C_INT) :: ib, kb, ii, ki, sy
+    integer(C_INTPTR_T) :: addr
     ! module scalars (and the arguments) as locals in the clauses, as channel's kernels do
-    y_first = fft_y0; y_last = fft_yN; l_nxB = nxB; l_nzd = nzd; l_nx0 = nx0; l_m = m; l_to = to
+    y_first = fft_y0; y_last = fft_yN; l_nxB = nxB; l_nzd = nzd; l_nx0 = nx0; l_nxN = nxN; l_nz = nz
+    l_m = m; l_to = to
+    ! As channel's assemble_vvdz: the retained modes |iz| <= mmaxy(i) are a
+    ! transpose (VVdz z-fastest, V y-fastest), done in 8 x 8 (iz, i) tiles, the
+    ! y tiles on 128-byte lines of V (offset sy); then the rest of every z line
+    ! the gap between the halves zero, z-innermost (the z transforms use only
+    ! the first nzdy(i) points of a line, and nothing else reads beyond them).
+    ! Where the two halves of a short line would meet, the positive mode wins.
+    addr = transfer(c_loc(V(y_first, -nz, nx0, m)), addr)
+    sy = int(modulo(addr/(storage_size(V)/8), 8_C_INTPTR_T), C_INT)
+    !$omp target teams distribute parallel do collapse(5) default(none) &
+    !$omp shared(VVdz, V, nzdy, mmaxy, y_first, y_last, l_nx0, l_nxN, l_nz, l_m, l_to, sy) &
+    !$omp private(i, j, k, n, mm, iz, ib, kb, ii, ki)
+    do j = l_nx0, l_nxN
+      do ib = 0, (y_last - y_first + sy)/8
+        do kb = 0, (2*l_nz)/8
+          do ii = 0, 7
+            do ki = 0, 7
+              iz = -l_nz + kb*8 + ki
+              i = y_first - sy + ib*8 + ii
+              if (iz > l_nz .or. i < y_first .or. i > y_last) cycle
+              n = nzdy(i); mm = mmaxy(i)
+              if (abs(iz) > mm) cycle
+              if (iz < 0 .and. n + iz <= mm) cycle
+              k = merge(iz + 1, n + iz + 1, iz >= 0)
+              VVdz(k, j - l_nx0 + 1, i, l_to) = V(i, iz, j, l_m)
+            end do
+          end do
+        end do
+      end do
+    end do
     !$omp target teams distribute parallel do collapse(3) default(none) &
-    !$omp shared(VVdz, V, nzdy, mmaxy, y_first, y_last, l_nxB, l_nzd, l_nx0, l_m, l_to) private(i, j, k, n, mm, iz)
+    !$omp shared(VVdz, nzdy, mmaxy, y_first, y_last, l_nxB, l_nzd, l_to) private(i, j, k, n, mm)
     do i = y_first, y_last
       do j = 1, l_nxB
         do k = 1, l_nzd
           n = nzdy(i); mm = mmaxy(i)
-          if (k - 1 <= mm) then
-            VVdz(k, j, i, l_to) = V(i, k - 1, l_nx0 + j - 1, l_m)
-          else if (k <= n .and. k - 1 - n >= -mm) then
-            iz = k - 1 - n
-            VVdz(k, j, i, l_to) = V(i, iz, l_nx0 + j - 1, l_m)
-          else
-            VVdz(k, j, i, l_to) = 0
-          end if
+          if (k - 1 <= mm) cycle
+          if (k > n - mm) cycle
+          VVdz(k, j, i, l_to) = 0
         end do
       end do
     end do
     call ztransform(to, .false.)
   end subroutine pipe_assemble
+
+  ! For the statistics: the dealiased product of components c0 and c1 of V into
+  ! out (all rows of V; 0 outside |m| <= mmaxy(iy)), through each radius's own
+  ! azimuthal transform as the right-hand side; rx0 and rx1 are physical-space
+  ! slabs of the shape of vvdz_to_real_x's.
+  subroutine pipe_component_product(c0, c1, rx0, rx1, out)
+    integer(C_INT), intent(in) :: c0, c1
+    real(C_DOUBLE), intent(inout) :: rx0(:, :, ny0 - 2:), rx1(:, :, ny0 - 2:)
+    complex(C_DOUBLE_COMPLEX), intent(out) :: out(ny0 - 2:nyN + 2, -nz:nz, nx0:nxN)
+    integer(C_INT) :: i, j, k, ix, iz, y_first, y_last, l_nx0, l_nxN, l_nz, n1, n2, n3, k0
+    real(C_DOUBLE) :: sx
+    y_first = fft_y0; y_last = fft_yN; l_nx0 = nx0; l_nxN = nxN; l_nz = nz
+    n1 = size(rx0, 1); n2 = size(rx0, 2); n3 = size(rx0, 3); k0 = ny0 - 3
+    sx = 1.0d0/(2.0d0*nxd)
+    call acquire_workspace('pipe_cv')
+    call pipe_assemble(c0, 1)
+    call vvdz_to_real_x(rx0, 'pipe_cv_to_real')
+    call pipe_assemble(c1, 1)
+    call vvdz_to_real_x(rx1, 'pipe_cv_to_real')
+    !$omp target teams distribute parallel do collapse(3) default(none) &
+    !$omp shared(rx0, rx1, n1, n2, n3, sx, k0) private(i, j, k)
+    do k = 1, n3
+      do j = 1, n2
+        do i = 1, n1
+          rx0(i, j, k0 + k) = sx*rx0(i, j, k0 + k)*rx1(i, j, k0 + k)
+        end do
+      end do
+    end do
+    call real_x_to_vvdz(rx0, 'pipe_cv_to_spectral')
+    call ztransform(1, .true.)
+    !$omp target teams distribute parallel do collapse(3) default(none) &
+    !$omp shared(out, VVdz, nzdy, mmaxy, y_first, y_last, l_nx0, l_nxN, l_nz) private(i, ix, iz, k)
+    do ix = l_nx0, l_nxN
+      do iz = -l_nz, l_nz
+        do i = y_first, y_last
+          if (abs(iz) > mmaxy(i)) then
+            out(i, iz, ix) = 0
+          else
+            k = merge(iz + 1, nzdy(i) + iz + 1, iz >= 0)
+            out(i, iz, ix) = VVdz(k, ix - l_nx0 + 1, i, 1)/real(nzdy(i), C_DOUBLE)
+          end if
+        end do
+      end do
+    end do
+    call release_workspace('pipe_cv')
+  end subroutine pipe_component_product
 
   subroutine pipe_zforward(from)
     integer(C_INT), intent(in) :: from
@@ -562,35 +640,52 @@ contains
   end subroutine pipe_zforward
 
   ! The rhs builder of transform_back_and_build_rhs: product `component`
-  ! (uu, vv, ww, uv, vw, uw = 1..6) from VVdz(:, :, :, from) into rhs_stash,
-  ! normalised by 1/(2 nxd nzdy(iy)) (build_products applied 1/(2 nxd nzd));
-  ! after the sixth, the right-hand side.
+  ! (uu, vv, ww, uv, vw, uw = 1..6; u theta, v theta, w theta = 7..9) from
+  ! VVdz(:, :, :, from) into rhs_stash (slot 1..6; the scalar's products reuse
+  ! slots 1..3, read after the velocity's), normalised by 1/(2 nxd nzdy(iy))
+  ! (build_products applied 1/(2 nxd nzd)); after the sixth, the velocity's
+  ! right-hand side, after the ninth the scalar's.
   subroutine pipe_stash_product(ODE, component, from)
     real(C_DOUBLE), intent(in) :: ODE(1:3)
     integer(C_INT), intent(in) :: component, from
     integer(C_INT) :: i, ix, iz, k, y_first, y_last, l_nx0, l_nxN, l_nz, l_nzd, l_c, l_from
+    integer(C_INT) :: izb, iyb, izi, iyi, sy
+    integer(C_INT), parameter :: TILE = 8
+    integer(C_INTPTR_T) :: addr
     real(C_DOUBLE) :: scale
     ! module scalars (and the arguments) as locals in the clauses, as channel's kernels do
     y_first = fft_y0; y_last = fft_yN; l_nx0 = nx0; l_nxN = nxN; l_nz = nz; l_nzd = nzd
-    l_c = component; l_from = from
-    !$omp target teams distribute parallel do collapse(3) default(none) &
-    !$omp shared(rhs_stash, VVdz, nzdy, mmaxy, l_nx0, l_nxN, l_nz, l_nzd, y_first, y_last, l_c, l_from) &
-    !$omp private(i, ix, iz, k, scale)
-    ! iz fastest: VVdz is read along z (a stride of nzd nxB over i would be MBs)
-    do i = y_first, y_last
-      do ix = l_nx0, l_nxN
-        do iz = -l_nz, l_nz
-          if (abs(iz) > mmaxy(i)) then
-            rhs_stash(i, iz, ix, l_c) = 0
-          else
-            scale = real(l_nzd, C_DOUBLE)/real(nzdy(i), C_DOUBLE)
-            k = merge(iz + 1, nzdy(i) + iz + 1, iz >= 0)
-            rhs_stash(i, iz, ix, l_c) = VVdz(k, ix - l_nx0 + 1, i, l_from)*scale
-          end if
+    l_c = merge(component, component - 6, component <= 6); l_from = from
+    ! 8 x 8 tiles in (y, z) as channel's buildrhs_stash: a wavefront reads 8 runs
+    ! of 8 z of VVdz and writes 8 runs of 8 y of rhs_stash (y-fastest); the y
+    ! tiles start on 128-byte lines of rhs_stash (offset sy)
+    addr = transfer(c_loc(rhs_stash(y_first, -nz, nx0, l_c)), addr)
+    sy = int(modulo(addr/(storage_size(rhs_stash)/8), int(TILE, C_INTPTR_T)), C_INT)
+    !$omp target teams distribute parallel do collapse(5) default(none) &
+    !$omp shared(rhs_stash, VVdz, nzdy, mmaxy, l_nx0, l_nxN, l_nz, l_nzd, y_first, y_last, l_c, l_from, sy) &
+    !$omp private(i, ix, iz, k, scale, izb, iyb, izi, iyi)
+    do ix = l_nx0, l_nxN
+      do izb = 0, (2*l_nz)/TILE
+        do iyb = 0, (y_last - y_first + sy)/TILE
+          do iyi = 0, TILE - 1
+            do izi = 0, TILE - 1
+              iz = -l_nz + izb*TILE + izi
+              i = y_first - sy + iyb*TILE + iyi
+              if (iz > l_nz .or. i < y_first .or. i > y_last) cycle
+              if (abs(iz) > mmaxy(i)) then
+                rhs_stash(i, iz, ix, l_c) = 0
+              else
+                scale = real(l_nzd, C_DOUBLE)/real(nzdy(i), C_DOUBLE)
+                k = merge(iz + 1, nzdy(i) + iz + 1, iz >= 0)
+                rhs_stash(i, iz, ix, l_c) = VVdz(k, ix - l_nx0 + 1, i, l_from)*scale
+              end if
+            end do
+          end do
         end do
       end do
     end do
     if (component == 6) call explicit_rhs(ODE(1), ODE(2), ODE(3))
+    if (component == 9) call explicit_rhs_scalar(ODE(1), ODE(2), ODE(3))
   end subroutine pipe_stash_product
 
   ! prhs and pold of the own rows above iy0(m) (zero on and below iy0).
@@ -601,16 +696,18 @@ contains
     complex(C_DOUBLE_COMPLEX) :: d0vu, d0vv, d0vw, imu, imv, imw, exu, exv, exw
     real(C_DOUBLE) :: alpha, rm, d0, d1, drd, r, ri, lapl
     integer(C_INT) :: ix, iz, iy, j, lo, hi, l_nx0, l_nxN, l_nz
-    real(C_DOUBLE) :: l_alfa0, l_ni, l_meanpx, l_dt, l_o1, l_o2, l_o3, l_q1, l_q2
-    logical :: l_axl
+    real(C_DOUBLE) :: l_alfa0, l_ni, l_meanpx, l_dt, l_o1, l_o2, l_o3, l_q1, l_q2, l_ri
+    logical :: l_axl, l_buoy
     ! module scalars (and the arguments) as locals in the clauses, as channel's kernels do
     lo = py_lo; hi = min(py_hi, ny - 1)
     l_nx0 = nx0; l_nxN = nxN; l_nz = nz
     l_alfa0 = alfa0; l_ni = ni; l_meanpx = meanpx; l_dt = deltat; l_o1 = o1; l_o2 = o2; l_o3 = o3
     l_axl = axis_limit; l_q1 = axq(1); l_q2 = axq(2)
+    ! the Boussinesq force (a branch on a flag that is the same for every thread)
+    l_buoy = pipe_scalar .and. th_ri /= 0.0d0; l_ri = th_ri
     !$omp target teams distribute parallel do collapse(3) default(none) &
     !$omp shared(prhs, pold, V, rhs_stash, pder, y, rinv, iy0, l_nx0, l_nxN, l_nz, lo, hi, l_alfa0, l_ni, &
-    !$omp        l_meanpx, l_dt, l_o1, l_o2, l_o3, l_axl, l_q1, l_q2) &
+    !$omp        l_meanpx, l_dt, l_o1, l_o2, l_o3, l_axl, l_q1, l_q2, l_buoy, l_ri) &
     !$omp private(ix, iz, iy, j, alpha, rm, d0, d1, drd, r, ri, lapl, u, iv, w, uu, vv, ww, uv, vw, uw, &
     !$omp         d0vu, d0vv, d0vw, imu, imv, imw, exu, exv, exw)
     do ix = l_nx0, l_nxN
@@ -639,6 +736,7 @@ contains
             exv = exv + I1*(-I1*alpha*d0*r*uv - d1*r*vv - I1*rm*d0*vw + d0*ww)
             exw = exw + (-I1*alpha*d0*r*uw - (d1*r + d0)*vw - I1*rm*d0*ww)
             if (ix == 0 .and. iz == 0) exu = exu + d0*r*l_meanpx
+            if (l_buoy) exu = exu + l_ri*d0*r*V(iy + j, iz, ix, 4)
           end do
           ! CHANNEL_PIPE_AXIS=limit: the axis values of the viscous f/r terms of row 1
           if (l_axl .and. iy == 1 .and. iy0(iz) == 0) then
@@ -662,5 +760,59 @@ contains
       end do
     end do
   end subroutine explicit_rhs
+
+  ! The scalar's prhs and pold (component 4) of the own rows above iy0(m),
+  ! weighted as the axial momentum (theta has u's parity at the axis):
+  !   D0 theta = d0 r theta,  impl = kappa lapl theta,
+  !   expl = -(i alpha d0 r (u theta) + d1 r (v theta) + i m d0 (w theta))
+  !          - gamma d0 r u   (tbc=flux: the sink).
+  ! The products sit in rhs_stash slots 1..3.
+  subroutine explicit_rhs_scalar(o1, o2, o3)
+    real(C_DOUBLE), intent(in) :: o1, o2, o3
+    complex(C_DOUBLE_COMPLEX), parameter :: I1 = (0.0d0, 1.0d0)
+    complex(C_DOUBLE_COMPLEX) :: th, ut, vt, wt, d0t, imt, ext
+    real(C_DOUBLE) :: alpha, rm, d0, d1, drd, r, ri, lapl
+    integer(C_INT) :: ix, iz, iy, j, lo, hi, l_nx0, l_nxN, l_nz
+    real(C_DOUBLE) :: l_alfa0, l_ka, l_gam, l_dt, l_o1, l_o2, l_o3, l_q1, l_q2
+    logical :: l_axl
+    lo = py_lo; hi = min(py_hi, ny - 1)
+    l_nx0 = nx0; l_nxN = nxN; l_nz = nz
+    l_alfa0 = alfa0; l_ka = th_kappa; l_gam = th_gamma; l_dt = deltat; l_o1 = o1; l_o2 = o2; l_o3 = o3
+    l_axl = axis_limit; l_q1 = axq(1); l_q2 = axq(2)
+    !$omp target teams distribute parallel do collapse(3) default(none) &
+    !$omp shared(prhs, pold, V, rhs_stash, pder, y, rinv, iy0, l_nx0, l_nxN, l_nz, lo, hi, l_alfa0, l_ka, &
+    !$omp        l_gam, l_dt, l_o1, l_o2, l_o3, l_axl, l_q1, l_q2) &
+    !$omp private(ix, iz, iy, j, alpha, rm, d0, d1, drd, r, ri, lapl, th, ut, vt, wt, d0t, imt, ext)
+    do ix = l_nx0, l_nxN
+      do iz = -l_nz, l_nz
+        do iy = lo, hi
+          alpha = l_alfa0*ix
+          rm = real(iz, C_DOUBLE)
+          if (iy <= iy0(iz)) then
+            prhs(iy, iz, ix, 4) = 0
+            cycle
+          end if
+          d0t = 0; imt = 0; ext = 0
+          do j = -1, 1
+            d0 = pder(iy, 0, j); d1 = pder(iy, 1, j); drd = pder(iy, 2, j)
+            r = y(iy + j); ri = rinv(iy + j)
+            th = V(iy + j, iz, ix, 4)
+            ut = rhs_stash(iy + j, iz, ix, 1); vt = rhs_stash(iy + j, iz, ix, 2); wt = rhs_stash(iy + j, iz, ix, 3)
+            lapl = drd - d0*(alpha**2*r + rm**2*ri)
+            d0t = d0t + d0*r*th
+            imt = imt + l_ka*lapl*th
+            ext = ext + (-I1*alpha*d0*r*ut - d1*r*vt - I1*rm*d0*wt) - l_gam*d0*r*V(iy + j, iz, ix, 1)
+          end do
+          ! CHANNEL_PIPE_AXIS=limit: the axis value of theta/r for |m| = 1, as for u
+          if (l_axl .and. iy == 1 .and. iy0(iz) == 0 .and. abs(iz) == 1) then
+            d0 = pder(1, 0, -1)
+            imt = imt - l_ka*d0*rm**2*(l_q1*V(1, iz, ix, 4) + l_q2*V(2, iz, ix, 4))
+          end if
+          prhs(iy, iz, ix, 4) = d0t + l_dt*(l_o1*imt + l_o2*ext - pold(iy, iz, ix, 4))/60.0d0
+          pold(iy, iz, ix, 4) = l_o3*ext
+        end do
+      end do
+    end do
+  end subroutine explicit_rhs_scalar
 
 end module pipe_rhs
