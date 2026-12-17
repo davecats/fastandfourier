@@ -214,7 +214,7 @@ module pipe_linsolve
   use pipe_fields, only: prhs
   use mpi_f08
   use mpi_transpose, only: MPI_COMM_Y
-  use env_options, only: env_int
+  use env_options, only: env_int, env_flag
 #if defined(HAVE_HIP)
   use omp_lib, only: omp_target_alloc, omp_target_free, omp_get_default_device
 #endif
@@ -362,6 +362,7 @@ contains
 
   subroutine make_layout()
     integer(C_INT) :: ix, iz, l, top, rhi, pos
+    logical :: reuse_on
     if (have_layout) then
       if (lay_lo == py_lo .and. lay_hi == py_hi .and. lay_nx0 == nx0 .and. lay_nxN == nxN .and. &
           lay_nz == nz .and. lay_ny == ny) return
@@ -473,7 +474,9 @@ contains
     allocate (b_cs(max(1, n_cs)), b_cr(max(1, n_cr)))
     call make_batches()
     if (reuse < 0) then
-      if (.not. env_int('CHANNEL_PIPE_REUSE', reuse)) reuse = 0
+      reuse_on = .false.
+      call env_flag('CHANNEL_PIPE_REUSE', reuse_on)     ! 1/true/yes/on
+      reuse = merge(1, 0, reuse_on)
       if (twist_n > 0 .and. reuse > 0) then
         if (ipy == 0) write (*, '(A)') ' pipe solve: CHANNEL_PIPE_REUSE is not supported with CHANNEL_PIPE_TWIST, off'
         reuse = 0

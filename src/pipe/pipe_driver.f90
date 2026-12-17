@@ -219,7 +219,7 @@ contains
     real(C_DOUBLE) :: en, cflm, s, s2, shear, th_w, th_b, qwall, nu
     logical :: l_scal
     integer(C_INT) :: iy, ix, iz, lo, hi, l_nx0, l_nxN, l_nz, umax
-    integer :: ierr
+    integer :: ierr, ios
     character(len=64) :: name, bandtxt
     complex(C_DOUBLE_COMPLEX), allocatable :: G(:, :, :, :), Gs(:, :, :)
 
@@ -295,8 +295,9 @@ contains
       ! between changes.  Default: deltat = cflmax/CFL every step (dns-pipe).
       if (dt_band < 0) then
         dt_band = 0.0d0
-        if (env_text('CHANNEL_PIPE_DT_BAND', bandtxt)) read (bandtxt, *) dt_band
-        if (.not. (dt_band >= 0 .and. dt_band < 1)) then
+        ios = 0
+        if (env_text('CHANNEL_PIPE_DT_BAND', bandtxt)) read (bandtxt, *, iostat=ios) dt_band
+        if (ios /= 0 .or. .not. (dt_band >= 0 .and. dt_band < 1)) then
           if (has_terminal) print *, 'ERROR: CHANNEL_PIPE_DT_BAND needs 0 <= f < 1'
           error stop 1
         end if
